@@ -1,4 +1,4 @@
-// Run: node --test tests/extension/save.test.mjs
+// Run: node --test tests/extension/save.mjs   (node test runner, not vitest)
 // Loads the real background.js and claude.js with a fake browser + server.
 import test from 'node:test';
 import assert from 'node:assert/strict';

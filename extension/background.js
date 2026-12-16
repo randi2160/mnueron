@@ -16,7 +16,7 @@ const DEFAULTS = Object.freeze({
   local_url: 'http://localhost:3122',
   // Default the hosted URL to the canonical mnueron.com so users don't have
   // to type it. They can still override in the options page if self-hosting.
-  hosted_url: 'https://mnueron.com',
+  hosted_url: 'https://www.mnueron.com',
   hosted_token: '',
   auto_capture: false,
   // Ambient context: search mnueron as the user types and surface relevant
@@ -51,24 +51,60 @@ async function setSettings(patch) {
 async function backendBase() {
   const s = await getSettings();
   if (s.prefer_hosted) {
-    const url = (s.hosted_url || 'https://mnueron.com').replace(/\/$/, '');
-    return { url, token: s.hosted_token || '' };
+    return { url: canonicalHosted(s.hosted_url), token: s.hosted_token || '', hosted: true };
   }
   return {
     url: (s.local_url || 'http://localhost:3122').replace(/\/$/, ''),
     token: '',
+    hosted: false,
   };
 }
 
+/**
+ * mnueron.com redirects to www.mnueron.com. Browsers drop the Authorization
+ * header when a redirect changes host, so the save would arrive without a
+ * token and be refused. Always talk to www directly.
+ */
+export function canonicalHosted(raw) {
+  const url = (raw || 'https://www.mnueron.com').trim().replace(/\/+$/, '');
+  return url.replace(/^https?:\/\/mnueron\.com(?=$|[/:])/i, 'https://www.mnueron.com');
+}
+
+/** Turn a failed request into something the user can act on. */
+export function explainFailure(status, body, hosted) {
+  if (status === 401) {
+    return hosted
+      ? 'Your mnueron token is missing or no longer valid. Create one at mnueron.com > Account settings > API Tokens and paste it in the extension options.'
+      : 'The local mnueron server refused the request.';
+  }
+  if (status === 402 || status === 413 || status === 429) {
+    return body?.message || body?.error || `${status}`;
+  }
+  return body?.message || body?.error || `mnueron answered with error ${status}`;
+}
+
 async function apiFetch(path, opts = {}) {
-  const { url, token } = await backendBase();
+  const { url, token, hosted } = await backendBase();
+  if (hosted && !token && path !== '/api/health') {
+    throw new Error(explainFailure(401, null, true));
+  }
   const headers = { 'Content-Type': 'application/json', ...(opts.headers || {}) };
   if (token) headers['Authorization'] = `Bearer ${token}`;
-  const r = await fetch(url + path, { ...opts, headers });
+  let r;
+  try {
+    r = await fetch(url + path, { ...opts, headers });
+  } catch {
+    throw new Error(
+      hosted
+        ? `Can't reach ${url}. Check your internet connection.`
+        : `Can't reach mnueron on this computer (${url}). Start it with "mnueron dashboard", or turn on "Prefer hosted" in the extension options.`,
+    );
+  }
   if (!r.ok) {
-    let msg = `${r.status} ${r.statusText}`;
-    try { const j = await r.json(); if (j.error) msg = j.error; } catch {}
-    throw new Error(msg);
+    const body = await r.json().catch(() => null);
+    const err = new Error(explainFailure(r.status, body, hosted));
+    err.status = r.status;
+    throw err;
   }
   return r.json();
 }
@@ -76,7 +112,11 @@ async function apiFetch(path, opts = {}) {
 async function ping() {
   try {
     const r = await apiFetch('/api/health');
-    return { ok: !!r.ok };
+    if (!r.ok) return { ok: false, error: 'not reachable' };
+    // /api/health needs no login, so it can't tell whether saving will work.
+    // Make one request that does need it.
+    await apiFetch('/api/namespaces');
+    return { ok: true };
   } catch (e) {
     return { ok: false, error: e.message };
   }
@@ -150,7 +190,7 @@ async function recallUnified({ q, namespace, k = 5 }) {
     // Any other error is genuinely a failure — re-throw so the popup
     // surfaces it.
     const msg = e?.message || '';
-    if (/404|not found/i.test(msg)) {
+    if (e?.status === 404 || /not found/i.test(msg)) {
       console.warn('[mnueron] /api/recall/unified 404 — falling back to legacy recall');
       const memories = await recallMemories({ q, namespace, k });
       return { memories: Array.isArray(memories) ? memories : [], procedurals: [] };
@@ -311,6 +351,54 @@ function extractApiMessageText(msg) {
   return '';
 }
 
+/** Messages from a Claude API conversation, in the scraper's shape. */
+export function messagesFromApi(conv) {
+  return (conv?.chat_messages || [])
+    .map((m) => ({
+      role: m.sender === 'human' ? 'user' : m.sender === 'assistant' ? 'assistant' : 'unknown',
+      content: extractApiMessageText(m).trim(),
+    }))
+    .filter((m) => m.content);
+}
+
+// The server refuses a single memory over 256K characters. Stay well under.
+const MAX_PART = 200_000;
+
+/** Split a long transcript into parts, at a line break where possible. */
+export function splitTranscript(text, max = MAX_PART) {
+  const parts = [];
+  let rest = text;
+  while (rest.length > max) {
+    let cut = rest.lastIndexOf('\n\n**', max);
+    if (cut < max / 2) cut = rest.lastIndexOf('\n', max);
+    if (cut < max / 2) cut = max;
+    parts.push(rest.slice(0, cut));
+    rest = rest.slice(cut).replace(/^\n+/, '');
+  }
+  if (rest) parts.push(rest);
+  return parts;
+}
+
+/** Save a transcript as one memory, or as numbered parts if it's very long. */
+async function saveTranscript(content, base) {
+  const parts = splitTranscript(content);
+  let first;
+  for (let i = 0; i < parts.length; i++) {
+    const many = parts.length > 1;
+    const saved = await saveMemory({
+      ...base,
+      content: many ? `(part ${i + 1} of ${parts.length})\n\n${parts[i]}` : parts[i],
+      metadata: many
+        ? { ...base.metadata, parent_ref: base.source_ref, chunk_index: i, chunk_count: parts.length }
+        : base.metadata,
+    }).catch((e) => {
+      throw new Error(i > 0 ? `Saved ${i} of ${parts.length} parts, then: ${e.message}` : e.message);
+    });
+    first ??= saved;
+  }
+  return { id: first.id, parts: parts.length };
+}
+
 // ─── Capture flow ──────────────────────────────────────────────────────────
 async function captureFromTab(tabId, tabUrl) {
   const site = detectSite(tabUrl);
@@ -321,7 +409,12 @@ async function captureFromTab(tabId, tabUrl) {
   try {
     chat = await chrome.tabs.sendMessage(tabId, { type: 'mnueron:scrape' });
   } catch (e) {
-    throw new Error('No scraper loaded on this page. Try reloading the page.');
+    throw new Error('mnueron was updated. Reload this page (F5), then save again.');
+  }
+  // claude.ai can hand us the conversation itself; no page reading needed.
+  const fromApi = chat?.conversation ? messagesFromApi(chat.conversation) : [];
+  if (fromApi.length > 0) {
+    chat = { ...chat, title: chat.conversation.name || chat.title, messages: fromApi };
   }
   if (!chat || !chat.messages || chat.messages.length === 0) {
     throw new Error('No messages found on this page.');
@@ -331,8 +424,9 @@ async function captureFromTab(tabId, tabUrl) {
   // DOM scraper's last-resort fallback grabbed just the title heading.
   // Symptoms: every message is < 30 chars, OR every message has role
   // 'unknown', OR the transcript reads like only the title rendered.
+  // Skipped when the text came from the conversation itself: a short chat is fine.
   const meaningful = chat.messages.filter(m => (m.content || '').trim().length >= 30);
-  if (meaningful.length === 0) {
+  if (fromApi.length === 0 && meaningful.length === 0) {
     console.warn('[mnueron/capture] all messages too short — likely title-only scrape:',
       chat.messages.map(m => ({ role: m.role, len: (m.content || '').length, preview: (m.content || '').slice(0, 40) })));
     throw new Error('Captured content looks like just a title. The scraper may need updating — open DevTools console for details, or report at github.com/randi2160/mnueron with the page URL.');
@@ -345,13 +439,12 @@ async function captureFromTab(tabId, tabUrl) {
   }
 
   const transcript = renderTranscript(chat);
-  if (transcript.length < 100) throw new Error('Captured transcript looks empty.');
+  if (fromApi.length === 0 && transcript.length < 100) throw new Error('Captured transcript looks empty.');
 
   const settings = await getSettings();
   const namespace = `${settings.namespace_prefix}-${site}`;
   const tags = ['captured', site, 'extension'];
-  const saved = await saveMemory({
-    content: transcript,
+  const saved = await saveTranscript(transcript, {
     namespace,
     tags,
     source: `${site}-extension`,
@@ -369,7 +462,7 @@ async function captureFromTab(tabId, tabUrl) {
   const cur = (await chrome.storage.local.get(k))[k] || 0;
   await chrome.storage.local.set({ [k]: cur + 1, last_capture: { site, at: Date.now() } });
 
-  return { id: saved.id, namespace, message_count: chat.messages.length };
+  return { id: saved.id, parts: saved.parts, namespace, message_count: chat.messages.length };
 }
 
 // ─── Backfill: import all claude.ai chats via internal API ────────────────
@@ -485,8 +578,7 @@ async function startBackfill() {
         continue;
       }
       const namespace = `${settings.namespace_prefix}-claude`;
-      await saveMemory({
-        content: transcript,
+      await saveTranscript(transcript, {
         namespace,
         tags: ['imported', 'claude', 'backfill'],
         source: 'claude-backfill',
@@ -530,8 +622,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
       if (msg.type === 'mnueron:capture') {
-        const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-        const tab = tabs[0];
+        // The button on the page: use the tab it's in. A service worker has no
+        // "current window", so asking for the active tab can pick another one.
+        const tab = sender.tab ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
         if (!tab) throw new Error('No active tab.');
         const result = await captureFromTab(tab.id, tab.url);
         sendResponse({ ok: true, result });

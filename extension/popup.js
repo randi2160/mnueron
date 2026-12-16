@@ -17,7 +17,7 @@
 
 const $ = (id) => document.getElementById(id);
 
-const HOSTED_TOKENS_URL = 'https://mnueron.com/account-settings/tokens';
+const HOSTED_TOKENS_URL = 'https://www.mnueron.com/account-settings/tokens';
 
 const SUPPORTED = {
   'claude.ai':           'Claude',
@@ -48,7 +48,7 @@ async function renderBackendMode() {
   $('mode-hosted').classList.toggle('active', isHosted);
 
   if (isHosted) {
-    const url = (s.hosted_url || 'https://mnueron.com').replace(/^https?:\/\//, '');
+    const url = (s.hosted_url || 'https://www.mnueron.com').replace(/^https?:\/\//, '');
     $('backend-url-line').textContent = url;
     const hasToken = !!(s.hosted_token && s.hosted_token.trim());
     $('hosted-signin-btn').style.display = hasToken ? 'none' : 'block';
@@ -93,7 +93,8 @@ async function setBackendStatus() {
       state.className = 'state ok';
     } else {
       dot.classList.add('off');
-      state.textContent = res?.status?.error?.slice(0, 24) || 'not reachable';
+      state.textContent = res?.status?.error ? 'not connected' : 'not reachable';
+      state.title = res?.status?.error || '';
       state.className = 'state err';
     }
   } catch {
@@ -166,7 +167,7 @@ async function openDashboardTab() {
   // hosted_url is somehow blank. Local mode opens the local dashboard root.
   let url;
   if (s.prefer_hosted) {
-    const base = (s.hosted_url || 'https://mnueron.com').replace(/\/$/, '');
+    const base = (s.hosted_url || 'https://www.mnueron.com').replace(/\/$/, '');
     url = `${base}/dashboard`;
   } else {
     url = (s.local_url || 'http://localhost:3122').replace(/\/$/, '');
@@ -545,7 +546,7 @@ async function openMemoryInDashboard(m) {
   const settingsRes = await chrome.runtime.sendMessage({ type: 'mnueron:get_settings' });
   const s = settingsRes?.settings ?? {};
   const base = s.prefer_hosted
-    ? (s.hosted_url || 'https://mnueron.com').replace(/\/$/, '')
+    ? (s.hosted_url || 'https://www.mnueron.com').replace(/\/$/, '')
     : (s.local_url || 'http://localhost:3122').replace(/\/$/, '');
 
   // Runbooks live in /dashboard/procedural, not /dashboard. Detect via the

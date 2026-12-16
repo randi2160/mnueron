@@ -24,7 +24,7 @@ const DEFAULT_TRUE_CHECKS = new Set(['notifications']);
 // when there's an obvious right answer.
 const VISIBLE_FALLBACK = {
   local_url:        'http://localhost:3122',
-  hosted_url:       'https://mnueron.com',
+  hosted_url:       'https://www.mnueron.com',
   namespace_prefix: 'web',
 };
 
@@ -148,7 +148,7 @@ async function save() {
     if (cb) cb.checked = true;
     // Make sure there's SOMETHING in hosted_url; default to mnueron.com.
     if (!patch.hosted_url) {
-      patch.hosted_url = 'https://mnueron.com';
+      patch.hosted_url = 'https://www.mnueron.com';
       const urlEl = $('hosted_url');
       if (urlEl) urlEl.value = patch.hosted_url;
     }
@@ -179,7 +179,7 @@ async function testConnection() {
   const settingsRes = await chrome.runtime.sendMessage({ type: 'mnueron:get_settings' });
   const s = settingsRes?.settings || {};
   const target = s.prefer_hosted
-    ? (s.hosted_url || 'https://mnueron.com')
+    ? (s.hosted_url || 'https://www.mnueron.com')
     : (s.local_url  || 'http://localhost:3122');
 
   const res = await chrome.runtime.sendMessage({ type: 'mnueron:ping' });
@@ -209,7 +209,8 @@ function toast(msg, kind = '') {
 // ─── Migrate local → hosted ──────────────────────────────────────────────
 async function migrate() {
   const local = $('local_url').value.trim() || 'http://localhost:3122';
-  const hosted = $('hosted_url').value.trim();
+  // Bare mnueron.com redirects, and the redirect drops the token.
+  const hosted = $('hosted_url').value.trim().replace(/^https?:\/\/mnueron\.com(?=$|[/:])/i, 'https://www.mnueron.com');
   const token = $('hosted_token').value.trim();
 
   if (!hosted || !token) {

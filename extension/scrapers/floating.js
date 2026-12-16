@@ -133,7 +133,7 @@
           font: 12px/1.3 ui-sans-serif, system-ui, -apple-system, sans-serif;
           border: 1px solid #2c3142;
           box-shadow: 0 10px 20px rgba(0,0,0,0.35);
-          white-space: nowrap;
+          max-width: 300px;
           opacity: 0;
           transform: translateY(4px);
           transition: opacity .15s ease, transform .15s ease;
@@ -173,12 +173,12 @@
       } else {
         btn.dataset.state = 'err';
         lbl.textContent = 'Save failed';
-        toast(r?.error || 'capture failed', 'err');
+        toast(r?.error || 'capture failed', 'err', 9000);
       }
     } catch (e) {
       btn.dataset.state = 'err';
       lbl.textContent = 'Save failed';
-      toast(e?.message || 'capture errored', 'err');
+      toast(/context invalidated/i.test(e?.message) ? 'mnueron was updated. Reload this page (F5), then save again.' : e?.message || 'capture errored', 'err', 9000);
     } finally {
       setTimeout(() => {
         btn.disabled = false;

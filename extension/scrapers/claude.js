@@ -224,6 +224,36 @@
     }
   }
 
+  /**
+   * Read the open chat. First ask claude.ai for the conversation (the same
+   * request its own page makes, with your login). Page markup changes every
+   * few months and breaks the reader below; this doesn't depend on it.
+   */
+  async function capture() {
+    const uuid = location.pathname.match(/\/chat\/([0-9a-f-]{36})/i)?.[1];
+    if (uuid) {
+      try {
+        const orgs = await api('/api/organizations');
+        for (const org of Array.isArray(orgs) ? orgs : []) {
+          const full = await backfillGet(org.uuid, uuid);
+          if (full.ok && full.conversation?.chat_messages?.length) {
+            return {
+              site: 'claude',
+              url: location.href,
+              title: getTitle(),
+              captured_at: Date.now(),
+              messages: [],
+              conversation: full.conversation,
+            };
+          }
+        }
+      } catch (e) {
+        console.debug(`${TAG} conversation request failed, reading the page instead:`, e?.message || e);
+      }
+    }
+    return scrape();
+  }
+
   // ─── Inject text into the prompt input ──────────────────────────────────
   // Claude.ai's prompt is a ProseMirror contenteditable. Selector has shifted
   // over time, so try a few in order. Returns { ok, where, error }.
@@ -266,8 +296,8 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'mnueron:scrape') {
-      sendResponse(scrape());
-      return true;
+      capture().then(sendResponse);
+      return true;  // async
     }
     if (msg?.type === 'mnueron:backfill_list') {
       backfillList().then(sendResponse);

@@ -35,6 +35,7 @@
   let toastTimer = null;
   let autoCaptureWired = false;
   let lastAutoCaptureLen = 0;     // dedupe key for auto-capture
+  let lastAutoCaptureUrl = '';
   let observer = null;
   let observerScheduled = null;
   let extensionAlive = true;       // false once chrome.runtime is gone
@@ -165,8 +166,10 @@
         btn.dataset.state = 'ok';
         lbl.textContent = 'Saved ✓';
         toast(
-          r.result?.message_count
-            ? `${r.result.message_count} messages → ${r.result.namespace}`
+          r.result?.unchanged
+            ? 'Already saved. Nothing new in this chat.'
+            : r.result?.message_count
+            ? `${r.result.new_count} messages → ${r.result.namespace}`
             : 'Captured to mnueron',
           'ok',
         );
@@ -205,10 +208,8 @@
   // is to NOTIFY it at the right moment: when the chat has settled into a
   // new state worth saving.
   //
-  // Strategy: any DOM mutation kicks a 2-second debounce. When it fires, we
-  // ask the per-site scraper for the current transcript size. If it's
-  // changed since our last fire AND has at least one message ≥ 30 chars,
-  // we trigger the background. Background's handler quietly no-ops if
+  // Strategy: any DOM mutation kicks a 2-second debounce. When it fires and
+  // the page text has grown since last time, we trigger the background. Background's handler quietly no-ops if
   // settings.auto_capture got flipped off between fires.
   //
   // We do NOT call captureFromTab directly — that would require duplicating
@@ -240,42 +241,22 @@
   async function maybeAutoCapture() {
     if (!extensionAlive || !autoCaptureWired) return;
 
-    // First do a CHEAP local check: ask the per-site scraper to dump the
-    // current transcript. If the total text length hasn't grown since we
-    // last fired, skip — the page is rendering re-flows, not new turns.
-    // This is the dedupe gate that keeps us from firing on every keystroke
-    // animation.
-    let chat;
-    try {
-      chat = await new Promise((resolve) => {
-        chrome.runtime.sendMessage({ type: 'mnueron:scrape' }, (r) => resolve(r));
-        // Per-site scrapers respond synchronously via sendResponse, so we
-        // don't expect a long wait. If chrome.runtime.lastError fires
-        // (extension reloaded), resolve undefined.
-      });
-    } catch {
-      chat = null;
-    }
+    // Cheap local check first: skip unless the page text really grew.
+    const size = (document.querySelector('main') || document.body).textContent.length;
+    if (location.href !== lastAutoCaptureUrl) { lastAutoCaptureUrl = location.href; lastAutoCaptureLen = 0; }
+    if (size - lastAutoCaptureLen < 60) return;
+    lastAutoCaptureLen = size;
 
-    if (!chat || !Array.isArray(chat.messages)) return;
-    const meaningful = chat.messages.filter(m => (m.content || '').trim().length >= 30);
-    if (meaningful.length === 0) return;
-
-    const totalLen = chat.messages.reduce((sum, m) => sum + ((m.content || '').length || 0), 0);
-    if (totalLen <= lastAutoCaptureLen) return;     // no real growth
-    if (totalLen - lastAutoCaptureLen < 60) return; // tiny diff — likely rerender, skip
-    lastAutoCaptureLen = totalLen;
-
-    // Tell background to run the capture flow against the active tab.
-    // Background re-checks settings.auto_capture inside the handler, so
-    // a race where the user flipped the toggle off mid-debounce is safe.
+    // Background reads the chat from this tab, then saves only what's new.
+    // It re-checks settings.auto_capture, so a late toggle-off is safe.
     sendMessage({ type: 'mnueron:auto_capture_event' }).then((r) => {
-      if (r?.ok && !r.skipped) {
-        console.log(`${TAG} auto-captured: ${r.result?.message_count || '?'} msgs`);
-      } else if (!r?.ok) {
-        // Don't spam toasts on auto-capture failures — they'd interrupt
-        // the user mid-conversation. Log only.
-        console.warn(`${TAG} auto-capture failed:`, r?.error);
+      if (r?.ok && !r.skipped && !r.result?.unchanged) {
+        console.log(`${TAG} auto-captured: ${r.result?.new_count || '?'} new msgs`);
+      } else if (r && !r.ok) {
+        // Log only: a toast would interrupt the conversation. Forget the
+        // size so the next change tries again.
+        lastAutoCaptureLen = 0;
+        console.debug(`${TAG} auto-capture failed:`, r.error);
       }
     });
   }

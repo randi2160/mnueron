@@ -63,14 +63,20 @@
 
   // Last-resort fallback: walk every <article> in main. Each article in
   // chatgpt.com is typically one message; we infer role by structural cues.
+  // Newer layouts wrap each turn in a <section> instead, with the role in
+  // data-turn and a hidden "You said:" / "ChatGPT said:" heading.
   function strat_articleWalk() {
-    const articles = document.querySelectorAll('main article');
+    let articles = document.querySelectorAll('[data-testid^="conversation-turn"]');
+    if (!articles.length) articles = document.querySelectorAll('main article');
     if (!articles.length) return null;
     const out = [];
     for (const art of articles) {
       // Role detection: prefer attributes, fall back to class hints.
       const explicit = art.querySelector('[data-message-author-role]')?.getAttribute('data-message-author-role');
-      let role = explicit || (() => {
+      let role = explicit || art.getAttribute('data-turn') || (() => {
+        const said = (art.textContent || '').trim().slice(0, 20).toLowerCase();
+        if (said.startsWith('you said'))     return 'user';
+        if (said.startsWith('chatgpt said')) return 'assistant';
         const cls = (art.className || '').toLowerCase();
         if (cls.includes('user'))   return 'user';
         if (cls.includes('assist') || cls.includes('model') || cls.includes('chatgpt')) return 'assistant';
@@ -129,6 +135,74 @@
     return { site: 'chatgpt', url: location.href, title: getTitle(), captured_at: Date.now(), messages: [] };
   }
 
+  // ─── Read the conversation itself ──────────────────────────────────────
+  // The same request ChatGPT's own page makes, with your login. It doesn't
+  // depend on page markup, and it includes turns that aren't on screen. The
+  // access token stays on this page: it is only ever sent back to ChatGPT.
+  async function fetchConversation() {
+    const id = location.pathname.match(/\/c\/([0-9a-z:_-]{20,})/i)?.[1];
+    if (!id) return { error: 'no chat id in the address' };
+    const s = await fetch('/api/auth/session', { credentials: 'include' });
+    if (!s.ok) return { error: `session ${s.status}` };
+    const token = (await s.json())?.accessToken;
+    if (!token) return { error: 'not signed in' };
+    const r = await fetch(`/backend-api/conversation/${encodeURIComponent(id)}`, {
+      credentials: 'include',
+      headers: { Accept: 'application/json', Authorization: `Bearer ${token}` },
+    });
+    if (!r.ok) return { error: `chat ${r.status}` };
+    const conv = await r.json();
+    return { title: conv.title, messages: messagesFromTree(conv) };
+  }
+
+  /** Follow the branch on screen from its last message back to the first. */
+  function messagesFromTree(conv) {
+    const out = [];
+    const seen = new Set();
+    let id = conv?.current_node;
+    while (id && !seen.has(id)) {
+      seen.add(id);
+      const node = conv.mapping?.[id];
+      const m = node?.message;
+      const role = m?.author?.role;
+      const type = m?.content?.content_type;
+      if (
+        (role === 'user' || role === 'assistant') &&
+        (type === 'text' || type === 'multimodal_text') &&
+        !m.metadata?.is_visually_hidden_from_conversation &&
+        (!m.recipient || m.recipient === 'all')      // not a message to a tool
+      ) {
+        const content = (m.content.parts || [])
+          .map((p) => (typeof p === 'string' ? p : typeof p?.text === 'string' ? p.text : ''))
+          .filter(Boolean).join('\n').trim();
+        if (content) out.push({ role, content });
+      }
+      id = node?.parent;
+    }
+    return out.reverse();
+  }
+
+  async function capture() {
+    let why = '';
+    try {
+      const c = await fetchConversation();
+      if (c.messages?.length) {
+        return {
+          site: 'chatgpt',
+          url: location.href,
+          title: c.title || getTitle(),
+          captured_at: Date.now(),
+          messages: c.messages,
+          direct: true,
+        };
+      }
+      why = c.error || 'chat came back empty';
+    } catch (e) {
+      why = e?.message || String(e);
+    }
+    return { ...scrape(), why };
+  }
+
   // ─── Inject text into the prompt input ─────────────────────────────────
   // ChatGPT's prompt is either a #prompt-textarea or a ProseMirror
   // contenteditable depending on the deploy. Try in order.
@@ -170,8 +244,8 @@
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === 'mnueron:scrape') {
-      sendResponse(scrape());
-      return true;
+      capture().then(sendResponse);
+      return true;  // async
     }
     if (msg?.type === 'mnueron:inject_prompt') {
       sendResponse(injectIntoPrompt(msg.text || ''));

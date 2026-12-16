@@ -230,7 +230,8 @@
    * few months and breaks the reader below; this doesn't depend on it.
    */
   async function capture() {
-    const uuid = location.pathname.match(/\/chat\/([0-9a-f-]{36})/i)?.[1];
+    const uuid = location.pathname.match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i)?.[0];
+    let why = uuid ? 'chat not found in your account' : 'no chat id in the address';
     if (uuid) {
       try {
         const orgs = await api('/api/organizations');
@@ -248,10 +249,11 @@
           }
         }
       } catch (e) {
+        why = e?.message || String(e);
         console.debug(`${TAG} conversation request failed, reading the page instead:`, e?.message || e);
       }
     }
-    return scrape();
+    return { ...scrape(), why };
   }
 
   // ─── Inject text into the prompt input ──────────────────────────────────

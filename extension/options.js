@@ -193,7 +193,7 @@ async function testConnection() {
       /failed to fetch/i.test(why)
         ? (s.prefer_hosted
             ? `Cannot reach ${target}. Check the URL or your network.`
-            : `Cannot reach ${target}. Your local mnueron server isn't running — start it with "npx mnueron start" or flip Connection → Prefer hosted ON.`)
+            : `Cannot reach ${target}. Your local mnueron server isn't running — start it with "npx mnueron start" or tick Connection > Use hosted backend instead of local, then Save changes.`)
         : `${why}  (${target})`;
     toast(hint, 'err');
   }

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "mnueron — AI chat memory",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "description": "Save your conversations from Claude, ChatGPT, and Gemini into your personal mnueron memory layer — local or cloud.",
   "homepage_url": "https://mnueron.com",
   "icons": {

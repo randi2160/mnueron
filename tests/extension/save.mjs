@@ -12,14 +12,15 @@ const TAB = { id: 7, url: `https://claude.ai/chat/${CHAT}` };
 let n = 0;
 
 /** claude.ai content script on a page whose markup we don't recognise. */
-function contentScript(conversation) {
+function contentScript(conversation, site = 'claude', tab = TAB) {
   let handler;
   const ctx = {
     console: { log() {}, warn() {}, debug() {} },
-    location: { href: TAB.url, pathname: `/chat/${CHAT}` },
+    location: { href: tab.url, pathname: new URL(tab.url).pathname },
     document: { title: 'Test - Claude', querySelector: () => null, querySelectorAll: () => [] },
     chrome: { runtime: { onMessage: { addListener: (f) => (handler = f) } } },
-    fetch: async (p) => {
+    fetch: async (p, o) => {
+      if (site === 'chatgpt') return chatgptApi(p, o, conversation());
       const json = (v) => ({ ok: true, json: async () => v });
       if (p === '/api/organizations') return json([{ uuid: 'org-a' }, { uuid: 'org-b' }]);
       // The chat lives in the second organization.
@@ -27,18 +28,40 @@ function contentScript(conversation) {
       return { ok: false, status: 404, statusText: 'Not Found' };
     },
   };
-  vm.runInNewContext(readFileSync(`${EXT}/scrapers/claude.js`, 'utf8'), ctx);
+  vm.runInNewContext(readFileSync(`${EXT}/scrapers/${site}.js`, 'utf8'), ctx);
   return (msg) => new Promise((r) => handler(msg, {}, r));
 }
 
-async function browser({ settings, conversation, server }) {
+const GPT = { id: 9, url: `https://chatgpt.com/c/${CHAT}` };
+
+/** ChatGPT's own endpoints: a session token, then the chat as a tree. */
+function chatgptApi(p, o, texts) {
+  const json = (v) => ({ ok: true, json: async () => v });
+  if (p === '/api/auth/session') return json({ accessToken: 'page-token' });
+  if (p !== `/backend-api/conversation/${CHAT}` || o?.headers?.Authorization !== 'Bearer page-token' || !texts) {
+    return { ok: false, status: 404 };
+  }
+  const mapping = {
+    root: { parent: null, message: null },
+    sys: { parent: 'root', message: { author: { role: 'system' }, content: { content_type: 'text', parts: ['hidden rules'] } } },
+    other: { parent: 'sys', message: { author: { role: 'user' }, content: { content_type: 'text', parts: ['abandoned edit'] } } },
+  };
+  let last = 'sys';
+  texts.forEach((t, i) => {
+    mapping[`n${i}`] = { parent: last, message: { author: { role: i % 2 ? 'assistant' : 'user' }, recipient: 'all', content: { content_type: 'text', parts: [t] } } };
+    last = `n${i}`;
+  });
+  return json({ title: 'Verification', mapping, current_node: last });
+}
+
+async function browser({ settings, conversation, server, site, tab = TAB }) {
   let onMessage;
   const local = {};
-  const page = contentScript(conversation);
+  const page = contentScript(conversation, site, tab);
   globalThis.chrome = {
     storage: {
       sync: { get: async () => settings, set: async () => {} },
-      local: { get: async (k) => ({ [k]: local[k] }), set: async (v) => Object.assign(local, v) },
+      local: { get: async (k) => (k === null ? { ...local } : { [k]: local[k] }), remove: async () => {}, set: async (v) => Object.assign(local, v) },
     },
     tabs: { query: async () => [], sendMessage: async (_id, m) => page(m) }, // worker has no "current window"
     runtime: { onMessage: { addListener: (f) => (onMessage = f) }, onInstalled: { addListener() {} } },
@@ -56,7 +79,12 @@ async function browser({ settings, conversation, server }) {
   };
   await import(`${pathToFileURL(`${EXT}/background.js`)}?v=${n++}`);
   const send = (msg, sender = {}) => new Promise((r) => onMessage(msg, sender, r));
-  return { calls, send, save: () => send({ type: 'mnueron:capture' }, { tab: TAB }) };
+  return {
+    calls, send,
+    save: () => send({ type: 'mnueron:capture' }, { tab }),
+    auto: () => send({ type: 'mnueron:auto_capture_event' }, { tab }),
+    posts: () => calls.filter((c) => c.path === '/api/memories' && c.body),
+  };
 }
 
 const HOSTED = { prefer_hosted: true, hosted_token: 'mnu_good', hosted_url: 'https://mnueron.com' };
@@ -71,6 +99,7 @@ const cloud = (c) => {
   if (c.path === '/api/health') return { status: 200, body: { ok: true } };
   if (c.auth !== 'Bearer mnu_good') return { status: 401, body: { error: 'not signed in' } };
   if (c.path === '/api/namespaces') return { status: 200, body: [] };
+  if (!c.body) return { status: 200, body: { id: 'm1' } };
   if (c.body.content.length > 262144) return { status: 413, body: { error: 'memory_too_large' } };
   return { status: 201, body: { id: 'm1' } };
 };
@@ -89,7 +118,7 @@ test('a very long chat is saved in parts, with nothing lost', async () => {
   const b = await browser({ settings: HOSTED, conversation: conv(texts), server: cloud });
   const r = await b.save();
   assert.equal(r.ok, true, r.error);
-  const saved = b.calls.filter((c) => c.path === '/api/memories');
+  const saved = b.posts();
   assert.ok(saved.length > 1);
   const all = saved.map((c) => c.body.content).join('');
   for (let i = 0; i < 60; i++) assert.ok(all.includes(`msg${i} `), `msg${i} missing`);
@@ -113,5 +142,49 @@ test('failures say what to do', async () => {
   });
   assert.match((await full.save()).error, /500 free memories/);
   const offline = await browser({ settings: {}, conversation: chat, server: () => new TypeError('Failed to fetch') });
-  assert.match((await offline.save()).error, /Prefer hosted/);
+  assert.match((await offline.save()).error, /Use hosted backend/);
+});
+
+test('ChatGPT: saves the chat on screen, without hidden or abandoned messages', async () => {
+  const texts = ['Test ID: MNR-ALPHA', 'Codename Sapphire Falcon'];
+  const b = await browser({ settings: HOSTED, site: 'chatgpt', tab: GPT, conversation: () => texts, server: cloud });
+  const r = await b.save();
+  assert.equal(r.ok, true, r.error);
+  const { body } = b.posts()[0];
+  assert.match(body.content, /\*\*User:\*\* Test ID: MNR-ALPHA[\s\S]*\*\*Assistant:\*\* Codename Sapphire Falcon/);
+  assert.doesNotMatch(body.content, /hidden rules|abandoned edit|page-token/);
+  assert.equal(body.source, 'chatgpt-extension');
+  assert.ok(b.calls.every((c) => !JSON.stringify(c).includes('page-token')));
+});
+
+test('saving again sends only what is new; a deleted memory is saved in full', async () => {
+  const texts = ['first question', 'first answer'];
+  let deleted = false;
+  const server = (c) => (deleted && c.path === '/api/memories/m1' ? { status: 404, body: {} } : cloud(c));
+  const b = await browser({ settings: { ...HOSTED, auto_capture: true }, site: 'chatgpt', tab: GPT, conversation: () => texts, server });
+  await b.auto();
+  assert.equal((await b.save()).result.unchanged, true);
+  assert.equal(b.posts().length, 1);
+  texts.push('second question', 'second answer');
+  // Button and automatic save at the same moment: still one copy.
+  await Promise.all([b.auto(), b.save()]);
+  assert.equal(b.posts().length, 2);
+  assert.doesNotMatch(b.posts()[1].body.content, /first question/);
+  assert.match(b.posts()[1].body.content, /second question[\s\S]*second answer/);
+  deleted = true;
+  await b.save();
+  assert.match(b.posts()[2].body.content, /first question[\s\S]*second answer/);
+});
+
+test('automatic capture: off means off, and temporary chats are left alone', async () => {
+  const texts = ['a question', 'an answer'];
+  const off = await browser({ settings: HOSTED, site: 'chatgpt', tab: GPT, conversation: () => texts, server: cloud });
+  assert.equal((await off.auto()).skipped, true);
+  const temp = await browser({ settings: { ...HOSTED, auto_capture: true }, site: 'chatgpt', tab: { id: 1, url: 'https://chatgpt.com/?temporary-chat=true' }, conversation: () => texts, server: cloud });
+  assert.equal((await temp.auto()).skipped, true);
+});
+
+test('when a chat cannot be read, the message says why', async () => {
+  const b = await browser({ settings: HOSTED, site: 'chatgpt', tab: GPT, conversation: () => null, server: cloud });
+  assert.match((await b.save()).error, /chatgpt page \(chat 404\)/);
 });

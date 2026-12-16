@@ -97,7 +97,7 @@ async function apiFetch(path, opts = {}) {
     throw new Error(
       hosted
         ? `Can't reach ${url}. Check your internet connection.`
-        : `Can't reach mnueron on this computer (${url}). Start it with "mnueron dashboard", or turn on "Prefer hosted" in the extension options.`,
+        : `Can't reach mnueron on this computer (${url}). Start it with "mnueron dashboard", or open the extension options > Connection, tick "Use hosted backend instead of local", then click Save changes on the General page.`,
     );
   }
   if (!r.ok) {
@@ -399,6 +399,65 @@ async function saveTranscript(content, base) {
   return { id: first.id, parts: parts.length };
 }
 
+// ─── Save only what's new ──────────────────────────────────────────────────
+// Saving a chat again (by hand or automatically) sends only the messages
+// added or changed since last time, so a growing chat isn't stored over and
+// over. We remember a fingerprint per message, per chat and per account.
+const MAX_REMEMBERED = 300;
+const saving = new Map();   // one save at a time per chat
+
+/** A chat's address without ?query or #hash. */
+function chatRef(url) {
+  try { const u = new URL(url); return u.origin + u.pathname; } catch { return url; }
+}
+
+async function fingerprint(text) {
+  const d = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return [...new Uint8Array(d).slice(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function saveNewMessages(chat, base) {
+  const { url, token } = await backendBase();
+  const key = `saved_${await fingerprint(`${url}|${token}|${base.source_ref}`)}`;
+  const run = (saving.get(key) ?? Promise.resolve()).catch(() => {}).then(() => saveUnderKey(key, chat, base));
+  saving.set(key, run);
+  try { return await run; } finally { if (saving.get(key) === run) saving.delete(key); }
+}
+
+async function saveUnderKey(key, chat, base) {
+  let before = (await chrome.storage.local.get(key))[key] ?? null;
+  if (before) {
+    // Deleted from mnueron since? Then save the whole chat again.
+    try { await apiFetch(`/api/memories/${encodeURIComponent(before.id)}`); }
+    catch (e) { if (e.status === 404) before = null; else throw e; }
+  }
+  const marks = await Promise.all(chat.messages.map((m) => fingerprint(`${m.role}|${m.content}`)));
+  let from = 0;
+  while (before && from < marks.length && marks[from] === before.marks[from]) from++;
+  if (from === marks.length) return { id: before.id, parts: 0, new_count: 0 };
+
+  const title = from > 0 ? `${chat.title || 'Chat'} (continued from message ${from + 1})` : chat.title;
+  const saved = await saveTranscript(renderTranscript({ ...chat, title, messages: chat.messages.slice(from) }), {
+    ...base,
+    metadata: {
+      title: chat.title,
+      message_count: chat.messages.length,
+      first_message: from + 1,
+      captured_at: chat.captured_at || Date.now(),
+    },
+  });
+  await chrome.storage.local.set({ [key]: { id: before?.id ?? saved.id, marks, at: Date.now() } });
+  await forgetOldest();
+  return { ...saved, new_count: marks.length - from };
+}
+
+async function forgetOldest() {
+  const all = Object.entries(await chrome.storage.local.get(null)).filter(([k]) => k.startsWith('saved_'));
+  if (all.length <= MAX_REMEMBERED) return;
+  all.sort((a, b) => a[1].at - b[1].at);
+  await chrome.storage.local.remove(all.slice(0, all.length - MAX_REMEMBERED).map(([k]) => k));
+}
+
 // ─── Capture flow ──────────────────────────────────────────────────────────
 async function captureFromTab(tabId, tabUrl) {
   const site = detectSite(tabUrl);
@@ -416,45 +475,38 @@ async function captureFromTab(tabId, tabUrl) {
   if (fromApi.length > 0) {
     chat = { ...chat, title: chat.conversation.name || chat.title, messages: fromApi };
   }
+  const direct = fromApi.length > 0 || !!chat?.direct;
   if (!chat || !chat.messages || chat.messages.length === 0) {
-    throw new Error('No messages found on this page.');
+    const v = chrome.runtime.getManifest?.().version ?? '';
+    throw new Error(`No messages found on this ${site} page${chat?.why ? ` (${chat.why})` : ''}. Open the chat itself, reload (F5) and try again. v${v}`);
   }
 
-  // Quality gate — refuse to save the well-known failure mode where the
-  // DOM scraper's last-resort fallback grabbed just the title heading.
-  // Symptoms: every message is < 30 chars, OR every message has role
-  // 'unknown', OR the transcript reads like only the title rendered.
-  // Skipped when the text came from the conversation itself: a short chat is fine.
-  const meaningful = chat.messages.filter(m => (m.content || '').trim().length >= 30);
-  if (fromApi.length === 0 && meaningful.length === 0) {
-    console.warn('[mnueron/capture] all messages too short — likely title-only scrape:',
-      chat.messages.map(m => ({ role: m.role, len: (m.content || '').length, preview: (m.content || '').slice(0, 40) })));
-    throw new Error('Captured content looks like just a title. The scraper may need updating — open DevTools console for details, or report at github.com/randi2160/mnueron with the page URL.');
+  // Quality gate — refuse to save when the page reader grabbed just a title
+  // or couldn't tell who said what. Skipped when the text came from the
+  // conversation itself: a short chat is fine.
+  if (!direct) {
+    if (!chat.messages.some((m) => (m.content || '').trim().length >= 30)) {
+      throw new Error('Captured content looks like just a title. Reload the page (F5) and try again.');
+    }
+    if (!chat.messages.some((m) => m.role === 'user' || m.role === 'assistant')) {
+      throw new Error("Couldn't tell your messages from the AI's on this page, so nothing was saved.");
+    }
   }
-  const distinctRoles = new Set(chat.messages.map(m => m.role).filter(r => r && r !== 'unknown'));
-  if (distinctRoles.size === 0) {
-    console.warn('[mnueron/capture] no recognised roles (all unknown) — selectors are stale:',
-      chat.messages.map(m => m.role));
-    throw new Error('Scraper could not identify user vs assistant turns. Selectors may be stale.');
-  }
-
-  const transcript = renderTranscript(chat);
-  if (fromApi.length === 0 && transcript.length < 100) throw new Error('Captured transcript looks empty.');
 
   const settings = await getSettings();
   const namespace = `${settings.namespace_prefix}-${site}`;
-  const tags = ['captured', site, 'extension'];
-  const saved = await saveTranscript(transcript, {
+  const saved = await saveNewMessages(chat, {
     namespace,
-    tags,
+    tags: ['captured', site, 'extension'],
     source: `${site}-extension`,
-    source_ref: chat.url || tabUrl,
-    metadata: {
-      title: chat.title,
-      message_count: chat.messages.length,
-      captured_at: chat.captured_at || Date.now(),
-    },
+    source_ref: chatRef(chat.url || tabUrl),
   });
+  const result = {
+    id: saved.id, parts: saved.parts, namespace,
+    message_count: chat.messages.length,
+    new_count: saved.new_count, unchanged: saved.new_count === 0,
+  };
+  if (result.unchanged) return result;
 
   // bookkeeping: count captures today for the popup
   const today = new Date().toISOString().slice(0, 10);
@@ -462,7 +514,7 @@ async function captureFromTab(tabId, tabUrl) {
   const cur = (await chrome.storage.local.get(k))[k] || 0;
   await chrome.storage.local.set({ [k]: cur + 1, last_capture: { site, at: Date.now() } });
 
-  return { id: saved.id, parts: saved.parts, namespace, message_count: chat.messages.length };
+  return result;
 }
 
 // ─── Backfill: import all claude.ai chats via internal API ────────────────
@@ -740,6 +792,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!tab) return sendResponse({ ok: false, error: 'no tab' });
         const settings = await getSettings();
         if (!settings.auto_capture) return sendResponse({ ok: true, skipped: true });
+        // Only real saved chats: not the home page, not a temporary chat.
+        if (!/\/[0-9a-z:_-]{20,}/i.test(new URL(tab.url).pathname) || /temporary-chat=true/.test(tab.url)) {
+          return sendResponse({ ok: true, skipped: true });
+        }
         const result = await captureFromTab(tab.id, tab.url);
         sendResponse({ ok: true, result });
       } else {

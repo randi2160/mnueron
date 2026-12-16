@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "MNUERON — AI memory autosync",
   "short_name": "MNUERON",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "description": "Automatically syncs your conversations on Claude.ai and ChatGPT.com to your MNUERON memory.",
 
   "browser_specific_settings": {

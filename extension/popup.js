@@ -191,7 +191,12 @@ $('capture-btn').addEventListener('click', async () => {
   try {
     const res = await chrome.runtime.sendMessage({ type: 'mnueron:capture' });
     if (res?.ok) {
-      showToast(`✓ Captured ${res.result.message_count} messages → ${res.result.namespace}`, 'ok');
+      showToast(
+        res.result.unchanged
+          ? 'Already saved. Nothing new in this chat.'
+          : `✓ Captured ${res.result.new_count} messages → ${res.result.namespace}`,
+        'ok',
+      );
       await setTodayCount();
     } else {
       showToast(res?.error || 'capture failed', 'err');

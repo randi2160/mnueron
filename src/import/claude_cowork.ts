@@ -75,6 +75,15 @@ function candidateRoots(): string[] {
   const home = homedir();
   const roots: string[] = [];
 
+  // Explicit override(s): MNUERON_COWORK_DIR, separated by the platform's
+  // path delimiter. Useful when the desktop app moves its data folder.
+  const override = process.env.MNUERON_COWORK_DIR;
+  if (override) {
+    for (const p of override.split(platform() === 'win32' ? ';' : ':')) {
+      if (p.trim()) roots.push(p.trim());
+    }
+  }
+
   // Universal: ~/.claude/projects/
   roots.push(join(home, '.claude', 'projects'));
 
@@ -86,6 +95,21 @@ function candidateRoots(): string[] {
       // Non-Store install location for the cowork agent root.
       roots.push(join(appdata, 'Claude', 'local-agent-mode-sessions'));
       roots.push(join(appdata, 'AnthropicClaude', 'local-agent-mode-sessions'));
+
+      // Newer desktop builds (2026-12+) keep app data in
+      // %LOCALAPPDATA%\Claude-Data\<package-or-profile>\local-agent-mode-sessions.
+      // The subfolder name isn't stable, so scan every child of Claude-Data.
+      const claudeDataDir = join(localApp, 'Claude-Data');
+      if (existsSync(claudeDataDir)) {
+        roots.push(join(claudeDataDir, 'local-agent-mode-sessions'));
+        try {
+          for (const name of readdirSync(claudeDataDir)) {
+            roots.push(join(claudeDataDir, name, 'local-agent-mode-sessions'));
+          }
+        } catch {
+          /* ignore unreadable Claude-Data dir */
+        }
+      }
 
       // Microsoft Store sandboxed location. The package suffix isn't stable,
       // so we glob the Packages directory for any Claude*\LocalCache\Roaming

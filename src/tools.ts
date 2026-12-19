@@ -104,6 +104,14 @@ export function saidAtOf(m: Pick<Memory, 'metadata' | 'source' | 'created_at'>):
     const t = typeof v === 'number' ? v : Date.parse(String(v).replace(/^(\d{1,2}:\d{2}\s*[ap]m)\s+on\s+/i, ''));
     if (Number.isFinite(t)) return t;
   }
+  // An imported conversation that started and ended on the same day: every
+  // part of it was said that day, which is all a date note needs.
+  const first = Date.parse(String(md.first_timestamp ?? ''));
+  const last = Date.parse(String(md.last_timestamp ?? ''));
+  if (Number.isFinite(first) && Number.isFinite(last) &&
+      new Date(first).toISOString().slice(0, 10) === new Date(last).toISOString().slice(0, 10)) {
+    return first;
+  }
   if (LIVE_SOURCES.has(String(m.source ?? '').toLowerCase()) && Number.isFinite(m.created_at)) {
     return m.created_at;
   }

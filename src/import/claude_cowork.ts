@@ -37,6 +37,7 @@ import { homedir, platform } from 'node:os';
 import { join } from 'node:path';
 
 import type { Provider, SaveMemoryInput } from '../store/provider.js';
+import { countRoleHeaders } from '../store/chunking.js';
 
 const MAX_TRANSCRIPT_CHARS = 10_000_000; // chunker splits per-turn; cap just prevents runaway
 const MAX_WALK_DEPTH = 10;            // safety cap on recursion
@@ -314,10 +315,22 @@ export function importFromCoworkSession(
     parts.push('');
   }
   let content = parts.join('\n').trim();
+  let truncated = false;
   if (content.length > MAX_TRANSCRIPT_CHARS) {
     content = content.slice(0, MAX_TRANSCRIPT_CHARS) +
       `\n\n[truncated — original ${content.length} chars]`;
+    truncated = true;
   }
+
+  // Each turn's time, so every chunk can record when it was said (the
+  // provider turns this into metadata.said_at per chunk and doesn't store the
+  // list). Only when the speaker headers in the text line up with the turns:
+  // a message that quotes "**User:**" itself, for example, would shift them.
+  const headers = countRoleHeaders(content);
+  const aligned = truncated ? headers <= turns.length : headers === turns.length;
+  const turnTimes = aligned && turns.some(t => t.ts)
+    ? turns.slice(0, headers).map(t => t.ts ?? '')
+    : undefined;
 
   return [{
     content,
@@ -332,6 +345,7 @@ export function importFromCoworkSession(
       message_count: turns.length,
       first_timestamp: turns[0]?.ts ?? null,
       last_timestamp: turns[turns.length - 1]?.ts ?? null,
+      ...(turnTimes ? { turn_times: turnTimes } : {}),
     },
   }];
 }

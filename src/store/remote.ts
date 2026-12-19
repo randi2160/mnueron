@@ -1,7 +1,7 @@
 import type {
   Provider, Memory, SaveMemoryInput, SearchInput, ListInput, NamespaceInfo,
 } from './provider.js';
-import { chunkContent } from './chunking.js';
+import { chunkContent, chunkTimeMetadata } from './chunking.js';
 import { randomUUID } from 'node:crypto';
 
 /**
@@ -129,7 +129,7 @@ export class RemoteProvider implements Provider {
     for (const it of inputs) {
       const chunks = chunkContent(it.content ?? '');
       if (chunks.length <= 1) {
-        expanded.push(it);
+        expanded.push({ ...it, metadata: chunkTimeMetadata(it.metadata) });
         continue;
       }
       const parentRef = it.source_ref ?? `chunked:${randomUUID()}`;
@@ -144,7 +144,7 @@ export class RemoteProvider implements Provider {
           source: it.source ?? 'manual',
           source_ref: parentRef,
           metadata: {
-            ...(it.metadata ?? {}),
+            ...chunkTimeMetadata(it.metadata, c),
             parent_ref: parentRef,
             chunk_index: i,
             chunk_count: total,
@@ -158,9 +158,18 @@ export class RemoteProvider implements Provider {
     let errors = 0;
     let nextIdx = 0;
     const total = expanded.length;
+    // Fail-fast on a dead credential. A 401/403 means the hosted token is
+    // expired or revoked — retrying the remaining N chunks just produces N
+    // identical auth failures (and, for a large backlog, runs long enough to
+    // trip the MCP request timeout while saving nothing). The first auth
+    // failure aborts the whole batch with an actionable message. We track the
+    // status as a plain number (not a nullable object) so TypeScript's
+    // control-flow analysis doesn't narrow it to `never` across the closure.
+    let authFatalStatus = 0;
 
     const worker = async () => {
       while (true) {
+        if (authFatalStatus) return;
         const idx = nextIdx++;
         if (idx >= total) return;
         const item = expanded[idx];
@@ -174,6 +183,11 @@ export class RemoteProvider implements Provider {
             process.stderr.write(`[mnueron] hosted save progress: ${saved + errors}/${total}\n`);
           }
         } catch (e) {
+          const status = (e as HttpError)?.status ?? 0;
+          if (status === 401 || status === 403) {
+            authFatalStatus = status;
+            return;
+          }
           errors++;
           const msg = e instanceof Error ? e.message : String(e);
           process.stderr.write(`[mnueron] save failed for chunk ${idx + 1}/${total}: ${msg.slice(0, 200)}\n`);
@@ -183,6 +197,16 @@ export class RemoteProvider implements Provider {
 
     const workers = Array.from({ length: Math.min(SAVE_CONCURRENCY, total) }, () => worker());
     await Promise.all(workers);
+    if (authFatalStatus) {
+      const e = new Error(
+        `mnueron hosted auth failed (HTTP ${authFatalStatus}: session expired/invalid token). ` +
+        `Aborted after saving ${saved}/${total} item(s). ` +
+        `Refresh your token with: mnueron setup --token mnu_xxxxxxxxxxxx ` +
+        `(get a fresh token from the hosted dashboard), then re-run the import.`,
+      ) as HttpError;
+      e.status = authFatalStatus;
+      throw e;
+    }
     return { saved, errors };
   }
 

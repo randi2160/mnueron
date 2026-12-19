@@ -36,6 +36,10 @@ export interface Chunk {
   content: string;
   index: number;          // 0-based position in source
   role?: string;          // 'user' | 'assistant' | 'system' | undefined
+  /** 0-based number of the speaker turn this chunk starts in (transcripts only). */
+  turn?: number;
+  /** Last turn in the chunk, when short turns were merged into it. */
+  turnEnd?: number;
 }
 
 /** Don't bother chunking content shorter than this. */
@@ -94,14 +98,14 @@ function chunkTranscript(content: string, max: number, minLen: number): Chunk[] 
     const role = normalizeRole(headers[i].role);
 
     if (turn.length <= max) {
-      chunks.push({ content: turn, index: chunks.length, role });
+      chunks.push({ content: turn, index: chunks.length, role, turn: i });
       continue;
     }
 
     // Turn longer than max — slide-window subdivide while preserving the role label.
     const sub = chunkSlidingWindow(turn, max, 200, minLen);
     for (const s of sub) {
-      chunks.push({ content: s.content, index: chunks.length, role });
+      chunks.push({ content: s.content, index: chunks.length, role, turn: i });
     }
   }
 
@@ -165,6 +169,8 @@ function mergeOrphans(chunks: Chunk[], minLen: number): Chunk[] {
     if (out.length > 0 && c.content.length < minLen) {
       const prev = out[out.length - 1];
       prev.content = `${prev.content}\n${c.content}`.trim();
+      const end = c.turnEnd ?? c.turn;
+      if (end != null) prev.turnEnd = end;
     } else {
       out.push({ ...c });
     }
@@ -178,4 +184,35 @@ function normalizeRole(raw: string): string {
   if (r === 'human') return 'user';
   if (r === 'claude' || r === 'chatgpt' || r === 'gemini') return 'assistant';
   return r;
+}
+
+// ─── When each chunk was said ─────────────────────────────────────────────
+
+/** Number of speaker headers ("**User:**", "**Claude:**", …) in a transcript. */
+export function countRoleHeaders(content: string): number {
+  return (content.match(new RegExp(ROLE_HEADER.source, 'gi')) ?? []).length;
+}
+
+/**
+ * Metadata for one chunk of a transcript whose importer listed each turn's
+ * time in `metadata.turn_times` (one entry per speaker header, in order).
+ * Adds `said_at` = the time of the turn the chunk starts in (the first turn
+ * for a title/preamble chunk), and never copies `turn_times` itself, which
+ * would repeat the whole list on every chunk.
+ */
+export function chunkTimeMetadata(
+  meta: Record<string, unknown> | undefined,
+  chunk?: Chunk,
+): Record<string, unknown> {
+  const { turn_times, ...rest } = meta ?? {};
+  if (!Array.isArray(turn_times) || turn_times.length === 0 || !chunk) return rest;
+  const t = turn_times[chunk.turn ?? 0];
+  if (typeof t !== 'string' || !t) return rest;
+  // A chunk that also holds short later turns (merged in) gets a time only
+  // if they were all said the same day; otherwise a date note could be wrong.
+  if (chunk.turnEnd != null && chunk.turnEnd !== chunk.turn) {
+    const end = turn_times[chunk.turnEnd];
+    if (typeof end !== 'string' || end.slice(0, 10) !== t.slice(0, 10)) return rest;
+  }
+  return { ...rest, said_at: t };
 }

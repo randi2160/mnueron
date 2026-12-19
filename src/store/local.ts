@@ -4,12 +4,12 @@ import {
   buildRecallEvent,
   approximateTokens,
 } from '../savings/recall-event.js';
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import * as sqliteVec from 'sqlite-vec';
 import { embed, embedBatch, EMBEDDING_DIM, preload } from './embeddings.js';
-import { chunkContent, shouldChunk, DEFAULT_CHUNK_THRESHOLD } from './chunking.js';
+import { chunkContent, chunkTimeMetadata, shouldChunk, DEFAULT_CHUNK_THRESHOLD } from './chunking.js';
 import { extractEntities, shouldExtractEntities } from './entity-extractor.js';
 import { resolveEntitiesForMemory } from './entity-resolver.js';
 import { extractRelations, shouldExtractRelations } from './relation-extractor.js';
@@ -30,6 +30,47 @@ import type {
   Entity, EntityListInput, EntityMemoryHit,
   Relation, GetRelationsInput, TraverseHop,
 } from './provider.js';
+
+/**
+ * ASCII Record Separator (0x1e) — used to join the components of the dedup
+ * key. It can't occur in normal transcript text, so it's a safe delimiter
+ * that won't let two different (source_ref, chunk, content) tuples collide
+ * by accident (e.g. "a|b" + "c" vs "a" + "b|c").
+ */
+const DEDUP_SEP = '\x1e';
+
+/**
+ * Stable content-dedup hash for a memory — the keystone of idempotent sync.
+ *
+ * Returns `null` for memories WITHOUT a `source_ref` (manual / ad-hoc saves):
+ * two identical hand-written notes are legitimately distinct, so we never
+ * collapse them. For imported/synced memories — which always carry a
+ * `source_ref` such as `cowork:<sessionId>` — the hash covers
+ * (namespace, source_ref, chunk_index, content): exactly the tuple a re-sync
+ * re-emits byte-for-byte when a long-lived session's `chunk_count` metadata
+ * changes. Because the chunker is deterministic, an unchanged turn always
+ * hashes the same, so re-emitted chunks collide with the stored row and are
+ * skipped — while genuinely new turns (new content / new index) still insert.
+ * This is what makes re-importing a grown session add only its new turns
+ * instead of either duplicating everything (old bug) or skipping the whole
+ * session (the equally-wrong group-level skip it replaces).
+ */
+export function dedupHash(input: {
+  namespace?: string;
+  source_ref?: string | null;
+  content: string;
+  metadata?: Record<string, unknown> | null;
+}): string | null {
+  if (!input.source_ref) return null;
+  const ns = input.namespace ?? 'default';
+  const ci =
+    input.metadata && typeof input.metadata['chunk_index'] === 'number'
+      ? String(input.metadata['chunk_index'])
+      : '';
+  return createHash('sha256')
+    .update([ns, input.source_ref, ci, input.content].join(DEDUP_SEP))
+    .digest('hex');
+}
 
 /**
  * Build a SQL fragment + params for the shared filter shape used by
@@ -353,12 +394,50 @@ export class LocalProvider implements Provider {
 
     // Procedural memory table (idempotent). Mem0 leapfrog feature.
     ensureProceduralSchema(this.db);
-  
+
+    // ── Idempotent-sync support (content-hash dedup) ──────────────────
+    // A nullable `content_hash` column + a PARTIAL unique index over the
+    // non-null hashes. The partial predicate is what makes this safe to
+    // add to an existing, possibly-duplicate-laden DB:
+    //   • legacy rows keep content_hash = NULL until the backfill in
+    //     scripts/dedup-local.mjs runs, so they don't trip the index;
+    //   • manual saves with no source_ref deliberately get a NULL hash
+    //     (see dedupHash) and are never deduped.
+    // Every synced write from here on sets content_hash, so a re-emitted
+    // chunk collides with the stored row and is skipped — idempotent sync.
+    this.ensureContentHashSchema();
+
     // ── Recall savings (v0.6) ────────────────────────────────────────
     // Logs every search() for the savings dashboard widget.
     // DDL lives in src/savings/recall-event.ts so the savings module
     // owns its own schema.
     this.db.exec(RECALL_EVENTS_DDL);
+  }
+
+  /**
+   * Add the content_hash column + partial unique index if they're not
+   * already present. Idempotent: safe to call on every startup. The ADD
+   * COLUMN is guarded by a PRAGMA check because SQLite has no
+   * `ADD COLUMN IF NOT EXISTS`.
+   */
+  private ensureContentHashSchema() {
+    const cols = this.db
+      .prepare(`PRAGMA table_info(memories)`)
+      .all() as Array<{ name: string }>;
+    if (!cols.some((c) => c.name === 'content_hash')) {
+      this.db.exec(`ALTER TABLE memories ADD COLUMN content_hash TEXT`);
+    }
+    this.db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_memories_content_hash
+         ON memories(content_hash) WHERE content_hash IS NOT NULL`,
+    );
+  }
+
+  /** True if a memory with this dedup hash is already stored. */
+  private hashExists(hash: string): boolean {
+    return !!this.db
+      .prepare(`SELECT 1 FROM memories WHERE content_hash = ? LIMIT 1`)
+      .get(hash);
   }
 
   // ─── write path ──────────────────────────────────────────────────────────
@@ -368,6 +447,21 @@ export class LocalProvider implements Provider {
     //    boundaries can't slip through. Single source of truth for what
     //    hits SQLite.
     const transformed = preSaveTransform(input);
+
+    // 1b. Idempotent fast-path. A single (non-chunked) synced memory we
+    //     already hold is a no-op — return the stored row WITHOUT running
+    //     entity/relation extraction, so a 4-hourly re-sync of unchanged
+    //     sessions can't burn LLM calls or create duplicates. Chunked
+    //     content is deduped per-chunk downstream in saveChunked().
+    if (!shouldChunk(transformed.content)) {
+      const h = dedupHash(transformed);
+      if (h && this.hashExists(h)) {
+        const row = this.db
+          .prepare(`SELECT * FROM memories WHERE content_hash = ?`)
+          .get(h) as Record<string, unknown> | undefined;
+        if (row) return this.rowToMemory(row as any);
+      }
+    }
 
     // 2. P1 — entity extraction. SECURITY-CRITICAL: capture and strip BYOK
     //    keys from metadata BEFORE the gate check, mirroring the hosted
@@ -419,19 +513,35 @@ export class LocalProvider implements Provider {
     const ns = input.namespace ?? 'default';
     const tags = input.tags ?? [];
 
+    // Idempotency guard: if this exact (namespace, source_ref, chunk, content)
+    // is already stored, return the existing row instead of inserting a dup.
+    const contentHash = dedupHash({
+      namespace: ns,
+      source_ref: input.source_ref,
+      content: input.content,
+      metadata: input.metadata as Record<string, unknown> | undefined,
+    });
+    if (contentHash && this.hashExists(contentHash)) {
+      const row = this.db
+        .prepare(`SELECT * FROM memories WHERE content_hash = ?`)
+        .get(contentHash) as Record<string, unknown> | undefined;
+      if (row) return this.rowToMemory(row as any);
+    }
+
     // Generate the embedding outside the transaction since it's async.
     // Failure here is non-fatal — we just skip the vec insert.
     const vector = this.vecAvailable ? await embed(input.content) : null;
 
     const tx = this.db.transaction(() => {
       this.db.prepare(`
-        INSERT INTO memories (id, namespace, content, tags_json, source, source_ref, meta_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO memories (id, namespace, content, tags_json, source, source_ref, meta_json, content_hash, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         id, ns, input.content, JSON.stringify(tags),
         input.source ?? 'manual',
         input.source_ref ?? null,
         input.metadata ? JSON.stringify(input.metadata) : null,
+        contentHash,
         now, now,
       );
       this.db.prepare(`
@@ -603,11 +713,38 @@ export class LocalProvider implements Provider {
 
   /** Internal: bulkSave-like path that returns Memory[] rather than counts. */
   private async bulkSaveOne(inputs: SaveMemoryInput[]): Promise<Memory[]> {
-    const vectors = this.vecAvailable ? await embedBatch(inputs.map(i => i.content)) : inputs.map(() => null);
-    const out: Memory[] = [];
+    // Per-chunk idempotency. Compute each chunk's dedup hash and split the
+    // batch into "fresh" (not yet stored) and "known" (already present, or a
+    // duplicate of an earlier item in THIS same batch). Only fresh chunks get
+    // embedded + inserted; known chunks resolve to the stored row. This both
+    // prevents duplicate rows and skips the costly re-embedding of chunks a
+    // re-sync already saved.
+    const getByHash = this.db.prepare(`SELECT * FROM memories WHERE content_hash = ?`);
+    const hashes: (string | null)[] = inputs.map((input) =>
+      dedupHash({
+        namespace: input.namespace,
+        source_ref: input.source_ref,
+        content: input.content,
+        metadata: input.metadata as Record<string, unknown> | undefined,
+      }),
+    );
+
+    const freshIdx: number[] = [];
+    const seenInBatch = new Set<string>();
+    for (let i = 0; i < inputs.length; i++) {
+      const h = hashes[i];
+      if (h && (seenInBatch.has(h) || this.hashExists(h))) continue;
+      if (h) seenInBatch.add(h);
+      freshIdx.push(i);
+    }
+
+    const vectors = this.vecAvailable
+      ? await embedBatch(freshIdx.map((i) => inputs[i].content))
+      : freshIdx.map(() => null);
+
     const insertMem = this.db.prepare(`
-      INSERT INTO memories (id, namespace, content, tags_json, source, source_ref, meta_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO memories (id, namespace, content, tags_json, source, source_ref, meta_json, content_hash, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const insertFts = this.db.prepare(`
       INSERT INTO memories_fts (content, tags, namespace, content_id)
@@ -617,9 +754,11 @@ export class LocalProvider implements Provider {
       ? this.db.prepare(`INSERT INTO memories_vec (memory_id, embedding) VALUES (?, ?)`)
       : null;
 
-    const tx = this.db.transaction((items: SaveMemoryInput[]) => {
-      for (let i = 0; i < items.length; i++) {
-        const input = items[i];
+    const inserted = new Map<number, Memory>();
+    const tx = this.db.transaction(() => {
+      for (let k = 0; k < freshIdx.length; k++) {
+        const i = freshIdx[k];
+        const input = inputs[i];
         const id = randomUUID();
         const now = Date.now();
         const ns = input.namespace ?? 'default';
@@ -630,14 +769,15 @@ export class LocalProvider implements Provider {
           input.source ?? 'manual',
           input.source_ref ?? null,
           metaJson,
+          hashes[i],
           now, now,
         );
         insertFts.run(input.content, tags.join(' '), ns, id);
-        const vec = vectors[i];
+        const vec = vectors[k];
         if (vec && insertVec) {
           insertVec.run(id, Buffer.from(vec.buffer));
         }
-        out.push(this.rowToMemory({
+        inserted.set(i, this.rowToMemory({
           id, namespace: ns, content: input.content,
           tags_json: JSON.stringify(tags),
           source: input.source ?? 'manual',
@@ -647,7 +787,18 @@ export class LocalProvider implements Provider {
         }));
       }
     });
-    tx(inputs);
+    tx();
+
+    // Reassemble in the original input order: freshly inserted rows, plus
+    // the already-stored row for any chunk we skipped.
+    const out: Memory[] = [];
+    for (let i = 0; i < inputs.length; i++) {
+      const made = inserted.get(i);
+      if (made) { out.push(made); continue; }
+      const h = hashes[i];
+      const row = h ? (getByHash.get(h) as Record<string, unknown> | undefined) : undefined;
+      if (row) out.push(this.rowToMemory(row as any));
+    }
     return out;
   }
 
@@ -677,7 +828,7 @@ export class LocalProvider implements Provider {
               source: input.source ?? 'manual',
               source_ref: parentRef,
               metadata: {
-                ...(input.metadata ?? {}),
+                ...chunkTimeMetadata(input.metadata, c),
                 parent_ref: parentRef,
                 chunk_index: i,
                 chunk_count: chunks.length,
@@ -688,7 +839,7 @@ export class LocalProvider implements Provider {
           continue;
         }
       }
-      expanded.push(input);
+      expanded.push({ ...input, metadata: chunkTimeMetadata(input.metadata) });
     }
 
     // Persist in per-source_ref groups so progress is durable and re-runs are
@@ -699,12 +850,13 @@ export class LocalProvider implements Provider {
     // and because the only DB write was the final transaction, a timed-out
     // call committed nothing — so every retry restarted from zero and could
     // never make progress. We now (a) embed in bounded sub-batches, (b) commit
-    // each source group in its own transaction, and (c) skip groups whose
-    // source_ref is already present (the upsert-by-source_ref the import path
-    // always advertised but never actually performed here).
+    // each source group in its own transaction, and (c) skip individual chunks
+    // whose content_hash is already stored (true per-chunk idempotency — see
+    // persistGroup; this replaces the old per-source skip that dropped the new
+    // turns of any session that had grown since its first import).
     const insertMem = this.db.prepare(`
-      INSERT INTO memories (id, namespace, content, tags_json, source, source_ref, meta_json, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO memories (id, namespace, content, tags_json, source, source_ref, meta_json, content_hash, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const insertFts = this.db.prepare(`
       INSERT INTO memories_fts (content, tags, namespace, content_id)
@@ -713,9 +865,6 @@ export class LocalProvider implements Provider {
     const insertVec = this.vecAvailable
       ? this.db.prepare(`INSERT INTO memories_vec (memory_id, embedding) VALUES (?, ?)`)
       : null;
-    const existsByRef = this.db.prepare(
-      `SELECT 1 FROM memories WHERE source_ref = ? LIMIT 1`,
-    );
 
     // Group expanded chunks by source_ref. All chunks of one source (e.g. a
     // single Cowork session) share parent_ref == source_ref, so a group maps
@@ -739,24 +888,44 @@ export class LocalProvider implements Provider {
 
     const persistGroup = async (
       items: SaveMemoryInput[],
-      dedupRef: string | null,
+      _dedupRef: string | null,
     ): Promise<void> => {
-      // Idempotency: a present source_ref means this source already imported.
-      // Groups commit atomically, so there are never partial sources to repair.
-      if (dedupRef && existsByRef.get(dedupRef)) {
-        skipped += items.length;
-        return;
+      // Per-CHUNK idempotency (replaces the old per-SOURCE skip). The old
+      // code skipped an entire source_ref if ANY row of it already existed —
+      // which made a grown session a no-op and silently dropped its new
+      // turns. Now we dedup at the chunk level: each chunk whose content_hash
+      // is already stored (or repeats an earlier chunk in this same batch) is
+      // skipped, and only genuinely new chunks are embedded + inserted. So a
+      // re-synced session adds exactly its new turns and nothing else.
+      const fresh: SaveMemoryInput[] = [];
+      const freshHashes: (string | null)[] = [];
+      const seenInBatch = new Set<string>();
+      for (const input of items) {
+        const h = dedupHash({
+          namespace: input.namespace,
+          source_ref: input.source_ref,
+          content: input.content,
+          metadata: input.metadata as Record<string, unknown> | undefined,
+        });
+        if (h && (seenInBatch.has(h) || this.hashExists(h))) {
+          skipped++;
+          continue;
+        }
+        if (h) seenInBatch.add(h);
+        fresh.push(input);
+        freshHashes.push(h);
       }
+      if (fresh.length === 0) return;
 
       const vectors: (Float32Array | null)[] = [];
       if (this.vecAvailable) {
-        for (let i = 0; i < items.length; i += EMBED_BATCH) {
-          const slice = items.slice(i, i + EMBED_BATCH);
+        for (let i = 0; i < fresh.length; i += EMBED_BATCH) {
+          const slice = fresh.slice(i, i + EMBED_BATCH);
           const vs = await embedBatch(slice.map(s => s.content));
           for (const v of vs) vectors.push(v);
         }
       } else {
-        for (let i = 0; i < items.length; i++) vectors.push(null);
+        for (let i = 0; i < fresh.length; i++) vectors.push(null);
       }
 
       const tx = this.db.transaction((rows: SaveMemoryInput[]) => {
@@ -772,6 +941,7 @@ export class LocalProvider implements Provider {
               input.source ?? 'manual',
               input.source_ref ?? null,
               input.metadata ? JSON.stringify(input.metadata) : null,
+              freshHashes[i],
               now, now,
             );
             insertFts.run(input.content, tags.join(' '), ns, id);
@@ -781,11 +951,17 @@ export class LocalProvider implements Provider {
             }
             saved++;
           } catch (e) {
-            errors++;
+            // A UNIQUE(content_hash) collision here means a concurrent writer
+            // beat us to this chunk — that's a successful dedup, not an error.
+            if (e instanceof Error && /UNIQUE constraint failed/i.test(e.message)) {
+              skipped++;
+            } else {
+              errors++;
+            }
           }
         }
       });
-      tx(items);
+      tx(fresh);
     };
 
     for (const [ref, items] of groups) {

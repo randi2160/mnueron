@@ -5,10 +5,10 @@
  *
  * One LoCoMo sample = one full conversation, ~300 turns across up to 35
  * sessions, ~9k tokens, with QA pairs annotated across 5 categories:
- *   1. single-hop  — answer is in one dialog turn
- *   2. multi-hop   — synthesize across 2+ turns
- *   3. temporal    — when did X happen? requires dialogue timestamps
- *   4. commonsense — world knowledge + recall
+ *   1. multi-hop   — synthesize across 2+ turns
+ *   2. temporal    — when did X happen? requires dialogue timestamps
+ *   3. open-domain — commonsense / world knowledge + recall
+ *   4. single-hop  — answer is in one dialog turn
  *   5. adversarial — answer not present; system must abstain
  */
 

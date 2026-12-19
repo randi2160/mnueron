@@ -57,6 +57,7 @@ interface CliArgs {
   rerank: boolean;
   speakerBoost: boolean;
   temporalSort: boolean;
+  dateNotes: boolean;
   neighborRadius?: number;
   tokenBudget?: number;
   rerankChars?: number;
@@ -78,6 +79,7 @@ function parseArgs(): CliArgs {
     rerank: false,
     speakerBoost: true,
     temporalSort: true,
+    dateNotes: true,
   };
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -103,6 +105,7 @@ function parseArgs(): CliArgs {
     else if (a === '--no-rerank') out.rerank = false;
     else if (a === '--no-speaker-boost') out.speakerBoost = false;
     else if (a === '--no-temporal-sort') out.temporalSort = false;
+    else if (a === '--no-date-notes') out.dateNotes = false;
     else if (a === '--neighbor-radius') out.neighborRadius = parseInt(args[++i], 10);
     else if (a === '--token-budget') out.tokenBudget = parseInt(args[++i], 10);
     else if (a === '--rerank-chars') out.rerankChars = parseInt(args[++i], 10);
@@ -140,6 +143,7 @@ async function runSample(sample: LoComoSample, args: CliArgs): Promise<QAResult[
     rerank: args.rerank,
     speakers,
     temporalSort: args.temporalSort,
+    dateNotes: args.dateNotes,
     neighborRadius: args.neighborRadius,
     tokenBudget: args.tokenBudget,
     rerankChars: args.rerankChars,
@@ -234,8 +238,8 @@ function scorecard(all: QAResult[]): void {
     byCategory.set(r.category, bucket);
   }
   const catNames: Record<number, string> = {
-    1: 'single-hop', 2: 'multi-hop', 3: 'temporal',
-    4: 'commonsense', 5: 'adversarial',
+    1: 'multi-hop', 2: 'temporal', 3: 'open-domain',
+    4: 'single-hop', 5: 'adversarial',
   };
   const avgLatency = all.reduce((s, r) => s + r.retrievalLatencyMs, 0) / all.length;
   const avgTokens = all.reduce((s, r) => s + r.tokensRetrieved, 0) / all.length;
@@ -317,6 +321,7 @@ async function main(): Promise<void> {
   console.log(`  rerank:         ${args.rerank ? 'on (cross-encoder, 2x oversample)' : 'off (default for LoCoMo)'}`);
   console.log(`  speaker boost:  ${args.speakerBoost ? 'on (1.4x for named speakers)' : 'off'}`);
   console.log(`  temporal sort:  ${args.temporalSort ? 'on (chronological re-sort on temporal queries)' : 'off'}`);
+  console.log(`  date notes:     ${args.dateNotes ? 'on (relative dates converted, as in memory_recall)' : 'off'}`);
   console.log(`  ingestion:      ${args.ingestion}${args.ingestion !== 'turns' ? ` (window=${args.windowSize})` : ''}`);
   console.log(`  answer model:   ${args.answerModel}`);
   console.log(`  judge model:    ${args.judgeModel}`);

@@ -30,7 +30,8 @@ export type AnchorKind =
   | 'absolute-month' // "March 2024"
   | 'relative' // "yesterday", "two weeks ago", "last March"
   | 'day-of-week' // "Monday"
-  | 'quarter'; // "Q1 2024"
+  | 'quarter' // "Q1 2024"
+  | 'year'; // "in 2016", "since 2022"
 
 export interface DateAnchor {
   /** The verbatim phrase from the source text. */
@@ -117,6 +118,8 @@ export function extractDateAnchors(text: string, anchor?: Date | number): DateAn
     extractRelativeNAgo,
     extractRelativeUnit,
     extractWeekdays,
+    extractWeekends,
+    extractYears,
   ]) {
     for (const anch of fn(text, anchorDate)) {
       const key = `${anch.phrase}@${anch.resolved_ms}`;
@@ -211,7 +214,7 @@ function extractWrittenDates(text: string, _anchor: Date): DateAnchor[] {
   for (let m: RegExpExecArray | null; (m = re2.exec(text)); ) {
     const d = +m[1];
     const mo = MONTHS[m[2].toLowerCase()];
-    const y = m[3] ? +m[3] : new Date().getUTCFullYear();
+    const y = m[3] ? +m[3] : _anchor.getUTCFullYear();
     if (mo == null || d < 1 || d > 31) continue;
     out.push({
       phrase: m[0],
@@ -248,7 +251,7 @@ function extractQuarters(text: string, _anchor: Date): DateAnchor[] {
   const re = /\bq([1-4])(?:\s+(?:of\s+)?(\d{4}))?\b/gi;
   for (let m: RegExpExecArray | null; (m = re.exec(text)); ) {
     const q = +m[1];
-    const y = m[2] ? +m[2] : new Date().getUTCFullYear();
+    const y = m[2] ? +m[2] : _anchor.getUTCFullYear();
     const month = (q - 1) * 3;
     out.push({
       phrase: m[0],
@@ -372,6 +375,146 @@ function extractWeekdays(text: string, anchor: Date): DateAnchor[] {
     });
   }
   return out;
+}
+
+/** "last weekend", "this weekend", "next weekend" → that weekend's Saturday. */
+function extractWeekends(text: string, anchor: Date): DateAnchor[] {
+  const out: DateAnchor[] = [];
+  for (const m of text.matchAll(/\b(last|past|previous|this|next)\s+weekend\b/gi)) {
+    const dir = m[1].toLowerCase();
+    const day = anchor.getUTCDay(); // 0 Sun … 6 Sat
+    // Saturday of the weekend containing or just before `anchor`.
+    let back = (day + 1) % 7; // days since the most recent Saturday
+    if (dir === 'last' || dir === 'past' || dir === 'previous') {
+      // Said on a Sunday, "last weekend" is not the one still under way.
+      if (back <= 1) back += 7;
+    }
+    let offset = -back;
+    let confidence = 0.75;
+    if (dir === 'this' && back > 1) offset = 6 - day; // the coming Saturday
+    if (dir === 'next') {
+      if (day === 0) offset = 6;        // said on a Sunday: the coming Saturday
+      else if (day === 6) offset = 7;   // said on a Saturday: the one after
+      else {
+        // Said on a weekday, people mean either the coming weekend or the one
+        // after. Keep the later reading but below the 0.7 cut, so no date note
+        // claims one of them.
+        offset = (6 - day) + 7;
+        confidence = 0.5;
+      }
+    }
+    const d = new Date(anchor);
+    d.setUTCDate(d.getUTCDate() + offset);
+    d.setUTCHours(12, 0, 0, 0);
+    out.push({ phrase: m[0], resolved_ms: d.getTime(), kind: 'relative', confidence });
+  }
+  return out;
+}
+
+/** "in 2016", "since 2016", "back in 2019", "during 2020" — a bare year. */
+function extractYears(text: string, _anchor: Date): DateAnchor[] {
+  const out: DateAnchor[] = [];
+  const monthAlt = Object.keys(MONTHS).join('|');
+  const re = /\b(?:in|since|back in|during|from)\s+((?:19|20)\d{2})\b/gi;
+  for (let m: RegExpExecArray | null; (m = re.exec(text)); ) {
+    // "in March 2024" is a month, already handled by extractAbsoluteMonths.
+    const before = text.slice(Math.max(0, m.index - 12), m.index).toLowerCase();
+    if (new RegExp(`(${monthAlt})\\s*$`).test(before)) continue;
+    out.push({ phrase: m[0], resolved_ms: Date.UTC(+m[1], 0, 1), kind: 'year', confidence: 0.85 });
+  }
+  return out;
+}
+
+// ─── Human-readable dates for recall results ──────────────────────────────
+
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+  'August', 'September', 'October', 'November', 'December'];
+
+function dayLabel(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getUTCDate()} ${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+function monthLabel(ms: number): string {
+  const d = new Date(ms);
+  return `${MONTH_NAMES[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+}
+
+/**
+ * The date an anchor stands for, at the precision the phrase really has:
+ * "yesterday" → "7 May 2023", "last week" → "the week of 1 May 2023",
+ * "last month" → "April 2023", "two years ago" → "around 2021".
+ */
+export function describeDateAnchor(a: DateAnchor): string {
+  const p = a.phrase.toLowerCase();
+  const ms = a.resolved_ms;
+  if (a.kind === 'year') return String(new Date(ms).getUTCFullYear());
+  if (a.kind === 'absolute-month') return monthLabel(ms);
+  if (a.kind === 'quarter') {
+    const d = new Date(ms);
+    return `Q${Math.floor(d.getUTCMonth() / 3) + 1} ${d.getUTCFullYear()}`;
+  }
+  if (/\bweekend\b/.test(p)) return `the weekend of ${dayLabel(ms)}`;
+  if (/\b(last|next|this|previous|past)\s+week\b/.test(p)) {
+    const d = new Date(ms);
+    d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7)); // that Monday
+    return `the week of ${dayLabel(d.getTime())}`;
+  }
+  if (/\b(last|next|this|previous|past)\s+month\b/.test(p)) return monthLabel(ms);
+  if (/\b(last|next|this|previous|past)\s+year\b/.test(p)) return String(new Date(ms).getUTCFullYear());
+  if (/\bago\b/.test(p)) {
+    if (/\byears?\b/.test(p)) return `around ${new Date(ms).getUTCFullYear()}`;
+    if (/\bmonths?\b/.test(p)) return `around ${monthLabel(ms)}`;
+    if (/\bweeks?\b/.test(p)) return `around ${dayLabel(ms)}`;
+  }
+  if (a.kind === 'relative' && new RegExp(`\\b(${Object.keys(MONTHS).join('|')})\\b`).test(p)) {
+    return monthLabel(ms); // "last March"
+  }
+  return dayLabel(ms);
+}
+
+/**
+ * Relative dates in a memory, converted to real dates, for showing next to
+ * the memory in recall results: "yesterday" means nothing to the AI reading
+ * it months later unless it knows when it was said.
+ *
+ * `saidAt` must be when the text was said or written. Pass nothing when that
+ * isn't known (an imported old chat saved today, for example): converting
+ * against the save date would give confidently wrong dates.
+ *
+ * Absolute dates are left out: they are already in the text.
+ */
+export function relativeDatesIn(
+  text: string,
+  saidAt: Date | number | undefined,
+  max = 8,
+): Array<{ phrase: string; date: string }> {
+  if (!text || saidAt == null) return [];
+  const anchor = saidAt instanceof Date ? saidAt : new Date(saidAt);
+  if (!Number.isFinite(anchor.getTime())) return [];
+  const out: Array<{ phrase: string; date: string }> = [];
+  const seen = new Set<string>();
+  for (const a of extractDateAnchors(text, anchor)) {
+    if (a.kind !== 'relative' && a.kind !== 'day-of-week') continue;
+    if (a.confidence < 0.7) continue;
+    const date = describeDateAnchor(a);
+    const key = `${a.phrase.toLowerCase()}|${date}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ phrase: a.phrase, date });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/** "said 8 May 2023 · yesterday = 7 May 2023; last weekend = the weekend of 6 May 2023". */
+export function dateNote(text: string, saidAt: Date | number | undefined): string | undefined {
+  if (saidAt == null) return undefined;
+  const at = saidAt instanceof Date ? saidAt : new Date(saidAt);
+  if (!Number.isFinite(at.getTime())) return undefined;
+  const rel = relativeDatesIn(text, at);
+  if (rel.length === 0) return undefined;
+  return `said ${dayLabel(at.getTime())} · ` + rel.map(r => `"${r.phrase}" = ${r.date}`).join('; ');
 }
 
 // ─── Query-side helpers ───────────────────────────────────────────────────

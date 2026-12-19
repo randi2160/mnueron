@@ -84,6 +84,8 @@ export interface AdapterOptions {
   neighborRadius?: number;
   /** Cap on total content tokens after neighbor expansion. Default 3500. */
   tokenBudget?: number;
+  /** Append the product's date note ("yesterday" = 7 May 2023). Default true. */
+  dateNotes?: boolean;
   /** Chars of doc content passed to the cross-encoder. Default 1536. */
   rerankChars?: number;
 }
@@ -113,7 +115,7 @@ const DEFAULT_RETRIEVAL_TOKEN_BUDGET = 5500;
 const DEFAULT_RERANK_CHARS = 1536;
 
 // Tier 2/4 temporal helpers.
-import { extractDateAnchors } from '../../src/lib/date-anchors.js';
+import { dateNote, extractDateAnchors } from '../../src/lib/date-anchors.js';
 import { classifyTemporal, temporalProximityScore } from '../../src/lib/temporal-intent.js';
 
 // Cached cross-encoder reranker — loaded lazily on first search.
@@ -143,78 +145,6 @@ async function getReranker(): Promise<any> {
 
 function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * LoCoMo questions often ask for normalized concepts that the dialog states
- * colloquially: "relationship status" → "single parent", "speech" → "talked
- * at a school event", "identity" → "transgender / transitioning". This
- * expansion only affects retrieval; answer generation still receives the
- * original question and must ground itself in retrieved memories.
- */
-function expandRetrievalQuery(query: string): string {
-  const additions: string[] = [];
-  const rules: Array<[RegExp, string]> = [
-    [/\bidentity\b/i, 'transgender transitioning gender true to myself support group'],
-    [/\brelationship\s+status\b|\bsingle\b|\bmarried\b|\bdating\b|\bpartner\b/i, 'single parent breakup dating married partner relationship'],
-    [/\bresearch(?:ed|ing)?\b/i, 'research researching looked into agencies options'],
-    [/\bspeech\b|\bgive\s+a\s+speech\b|\bgave\s+a\s+speech\b/i, 'speech talked school event students encouraged presentation'],
-    [/\bplanning\b|\bplan(?:ning)?\s+on\b/i, 'planning plan plans looking forward upcoming next month'],
-    [/\bfields?\b|\beducation\b|\beducaton\b|\bpursue\b/i, 'career counseling psychology mental health certification education'],
-    [/\bdestress\b|\bstress\b|\brelax\b|\bunwind\b/i, 'stress relief relax relaxing unwind dancing dance outlet'],
-    [/\bin\s+common\b|\bboth\b|\bshared\b|\bsame\b/i, 'both shared same common lost jobs started own business career change'],
-    [/\bideal\b|\blook\s+like\b|\bshould\s+look\b/i, 'ideal should look natural light water view flooring marley'],
-    [/\bcity\b|\bcities\b|\bvisited\b/i, 'city visited travel trip paris rome london vacation'],
-    [/\bmartial\s+arts?\b/i, 'martial arts kickboxing taekwondo karate yoga studio classes'],
-    [/\bvolunteer(?:ing|ed)?\b/i, 'volunteer volunteering shelter homeless pet shelter food drive community help'],
-    [/\bfriends?\b|\bmade\s+friends?\b/i, 'friends made friends gym church shelter volunteer'],
-    [/\bchild\b|\bchildhood\b|\bas\s+a\s+child\b/i, 'child childhood had as a kid doll film camera'],
-    [/\bfinancial\s+status\b|\bwealthy\b|\bmiddle[-\s]?class\b/i, 'financial status wealthy middle class money expensive house private school family'],
-    [/\bpets?\b|\ballerg/i, 'pets animals allergy fur hairless cats pigs turtles dogs'],
-    [/\bhobbies\b|\binterests\b/i, 'hobbies interests movies desserts writing nature friends painting kayaking hiking cooking running'],
-    [/\bachievement\b|\baccomplish/i, 'achievement accomplished finished screenplay printed project'],
-    [/\bcollect(?:s|ions?)?\b/i, 'collect collection sneakers fantasy movie DVDs jerseys books'],
-    [/\bbooks?\b|\bread\b/i, 'books read Harry Potter Game of Thrones Name of the Wind Alchemist Hobbit Dance with Dragons Wheel of Time'],
-    [/\bendorsement\b|\bsponsorship\b/i, 'endorsement sponsorship Nike Gatorade Moxie Under Armour outdoor gear'],
-    [/\bgoals?\b/i, 'goals shooting percentage championship improve win'],
-    [/\bclasses\b|\bgroups\b|\btraining\b/i, 'classes groups training workshop course agility grooming dog owners positive reinforcement'],
-    [/\broad\s*trips?\b|\broadtrips?\b/i, 'road trip roadtrip Rockies Jasper Canada Banff family'],
-    [/\bdreams?\b/i, 'dreams open shop car maintenance classic cars custom car'],
-    [/\bbands?\b/i, 'bands Aerosmith Fireworks music'],
-    [/\bstate\b|\bcountry\b/i, 'state country Connecticut Canada United States France'],
-    [/\bad\s+campaign\b|\bcampaign\b.*\bstore\b/i, 'ad campaign advertisement promotion store launched'],
-    [/\bparis\b/i, 'Paris trip travel visited Eiffel France'],
-    [/\beternal sunshine\b|\bspotless mind\b/i, 'Eternal Sunshine Spotless Mind movie film watched years ago'],
-    [/\bhummingbird\b/i, 'hummingbird bird feeder flowers garden first week May'],
-    [/\bpixie\b/i, 'Pixie adopted dogs three years'],
-    [/\bdrums?\b/i, 'drums drummer resumed playing band adulthood February'],
-    [/\bprius\b|\bcar\b.*\bevan\b|\bevan\b.*\bcar\b/i, 'Prius old Prius new Prius broken car drive'],
-    [/\bmic\b|\bmicrophone\b|\bmusical gear\b/i, 'musical gear favorite mic microphone mishap broke last week'],
-    [/\bcar maintenance shop\b/i, 'car maintenance shop opened started May 1 employees classic cars'],
-    [/\bpassed away\b|\bdeaths?\b|\bgrieving\b/i, 'passed away died mother father Karlie grieving old photos yoga roses dahlias nature'],
-    [/\bmove from\b|\bmoved from\b|\bwhere did .* move\b/i, 'moved from home country Sweden relocated'],
-    [/\bkids?\b.*\blike\b|\blike\b.*\bkids?\b/i, 'kids like dinosaurs nature children enjoy'],
-    [/\bmuseum\b/i, 'museum went visited dinosaurs exhibit'],
-    [/\bpicnic\b/i, 'picnic had picnic last week'],
-    [/\bnothing is impossible\b|\bbooks?\b.*\bmelanie\b/i, 'Nothing is Impossible Charlotte Web book read 2022'],
-    [/\bmember\b.*\blgbtq\b|\blgbtq\b.*\bmember\b/i, 'LGBTQ support group community Caroline Melanie family self care'],
-    [/\blgbtq\+?\s+events?\b|\bevents?\b.*\blgbtq\b/i, 'LGBTQ support group pride parade school speech support group pride event mentorship activist group'],
-    [/\bevents?\b.*\bhelp children\b|\bhelp children\b.*\bevents?\b/i, 'mentorship program LGBTQ youth school speech children students adoption kids'],
-    [/\bpride parade\b.*\bsummer\b|\bsummer\b.*\bpride parade\b/i, 'last week LGBTQ pride parade July 3 summer'],
-    [/\bmentorship\b|\bmentoring\b|\bmentor\b/i, 'mentorship mentoring mentor LGBTQ youth weekend July 17'],
-    [/\bactivist group\b|\bnew activist\b/i, 'new LGBTQ activist group last Tuesday July 20'],
-    [/\blgbtq conference\b|\bconference\b/i, 'LGBTQ conference attended July 10'],
-    [/\badoption meeting\b/i, 'adoption meeting council meeting Friday before 15 July'],
-    [/\bpottery workshop\b/i, 'pottery workshop kids Friday before 15 July'],
-    [/\bdaughter'?s birthday\b|\bbirthday\b.*\bdaughter\b/i, 'daughter birthday last night concert August 14'],
-    [/\bhow many\b.*\bbeach\b|\bbeach\b.*\b2023\b/i, 'beach camping beach visited beach last week beach recently once twice'],
-    [/\babstract art\b|\bkind of art\b.*\bcaroline\b/i, 'abstract art rainbow mural painting drawing self expression'],
-    [/\bcamped\b|\bcamping\b/i, 'camped camping beach mountains forest'],
-  ];
-  for (const [re, extra] of rules) {
-    if (re.test(query)) additions.push(extra);
-  }
-  return additions.length > 0 ? `${query} ${additions.join(' ')}` : query;
 }
 
 const STOPWORDS = new Set([
@@ -314,6 +244,7 @@ export class MnueronAdapter {
     this.temporalSortEnabled = opts.temporalSort ?? true;
     this.neighborRadius = opts.neighborRadius ?? DEFAULT_NEIGHBOR_RADIUS;
     this.tokenBudget = opts.tokenBudget ?? DEFAULT_RETRIEVAL_TOKEN_BUDGET;
+    this.dateNotes = opts.dateNotes ?? true;
     this.rerankChars = opts.rerankChars ?? DEFAULT_RERANK_CHARS;
     if (opts.useStub) {
       this.providerPromise = Promise.resolve(new StubProvider());
@@ -419,7 +350,7 @@ export class MnueronAdapter {
 
   async search(query: string, userId: string, k = 10): Promise<BenchHit[]> {
     const provider = await this.provider();
-    const retrievalQuery = expandRetrievalQuery(query);
+    const retrievalQuery = query;
 
     // Tier 2 — temporal-intent oversample.
     //
@@ -529,17 +460,12 @@ export class MnueronAdapter {
             return { ...h, score: REL_WEIGHT * h.score + PROX_WEIGHT * prox };
           })
           .sort((a, b) => b.score - a.score);
-      } else if (intent.kind === 'when' || intent.kind === 'duration') {
-        // "When did X happen?" often has no date phrase in the query, so
-        // there is no anchor to score against. Keep a broader chronological
-        // pool so early-but-relevant memories are not discarded just because
-        // later semantically similar memories ranked higher.
-        hits = hits.slice().sort((a, b) => {
-          const ta = a.timestamp ? parseBenchTimestamp(a.timestamp) : 0;
-          const tb = b.timestamp ? parseBenchTimestamp(b.timestamp) : 0;
-          return ta - tb;
-        });
       }
+      // "When did X happen?" with no date in the question: keep relevance
+      // order here. Sorting by time before the cut below kept the OLDEST
+      // matches and dropped relevant ones from later sessions (most failed
+      // LoCoMo temporal questions came back NO_ANSWER). The final context is
+      // still put in date order at the end of this method.
     }
 
     // Expand only after temporal rescue. This keeps token spend focused on the
@@ -559,8 +485,19 @@ export class MnueronAdapter {
       });
     }
 
+    // Same date note the memory_recall tool adds in the product, so the
+    // score measures what real users get ("yesterday" = 7 May 2023).
+    if (this.dateNotes) {
+      hits = hits.map(h => {
+        const note = dateNote(h.content, h.timestamp ? parseBenchTimestamp(h.timestamp) : undefined);
+        return note ? { ...h, content: `${h.content}\n[dates: ${note}]` } : h;
+      });
+    }
+
     return hits;
   }
+
+  private readonly dateNotes: boolean;
 
   private rememberWindow(userId: string, hit: BenchHit): void {
     const existing = this.windowCache.get(userId) ?? [];

@@ -182,3 +182,105 @@ describe('temporalProximityScore', () => {
     expect(temporalProximityScore(Date.now(), null)).toBe(0);
   });
 });
+
+import { describeDateAnchor, relativeDatesIn, dateNote } from '../../src/lib/date-anchors.js';
+import { saidAtOf } from '../../src/tools.js';
+
+describe('relative dates in recall results', () => {
+  const SAID = Date.UTC(2023, 4, 8, 14); // Monday 8 May 2023
+
+  const dates = (t: string) => Object.fromEntries(relativeDatesIn(t, SAID).map(r => [r.phrase.toLowerCase(), r.date]));
+
+  it('converts the common phrases at their real precision', () => {
+    expect(dates('I went to the support group yesterday')).toEqual({ yesterday: '7 May 2023' });
+    expect(dates('We went camping last weekend')).toEqual({ 'last weekend': 'the weekend of 6 May 2023' });
+    expect(dates('We had a picnic last week')).toEqual({ 'last week': 'the week of 1 May 2023' });
+    expect(dates('We went to the beach last month')).toEqual({ 'last month': 'April 2023' });
+    expect(dates('I passed the interview last Friday')).toEqual({ 'last friday': '5 May 2023' });
+    expect(dates('I got Max two years ago')).toEqual({ 'two years ago': 'around 2021' });
+  });
+
+  it('"last weekend" said on a Sunday is the weekend before', () => {
+    const sunday = Date.UTC(2023, 4, 14, 12);
+    expect(relativeDatesIn('last weekend', sunday)[0].date).toBe('the weekend of 6 May 2023');
+  });
+
+  it('leaves absolute dates out: they are already in the text', () => {
+    expect(relativeDatesIn('We met on 3 March 2023', SAID)).toEqual([]);
+  });
+
+  it('gives nothing when we do not know when it was said', () => {
+    expect(relativeDatesIn('yesterday', undefined)).toEqual([]);
+    expect(dateNote('yesterday', undefined)).toBeUndefined();
+  });
+
+  it('builds a one-line note', () => {
+    expect(dateNote('She went yesterday', SAID)).toBe('said 8 May 2023 · "yesterday" = 7 May 2023');
+    expect(dateNote('No dates here', SAID)).toBeUndefined();
+  });
+
+  it('reads years like "since 2016", not "in March 2024"', () => {
+    const a = extractDateAnchors('I have been painting since 2016', new Date(SAID));
+    expect(a.map(x => [x.kind, describeDateAnchor(x)])).toEqual([['year', '2016']]);
+    expect(extractDateAnchors('in March 2024', new Date(SAID)).some(x => x.kind === 'year')).toBe(false);
+  });
+
+  it('a day and month with no year uses the year it was said', () => {
+    const a = extractDateAnchors('see you on 15 March', new Date(Date.UTC(2021, 0, 2)));
+    expect(new Date(a[0].resolved_ms).getUTCFullYear()).toBe(2021);
+  });
+});
+
+describe('when a memory was said', () => {
+  it('prefers an explicit date in metadata', () => {
+    expect(saidAtOf({ source: 'claude-export', created_at: 0, metadata: { timestamp: '1:56 pm on 8 May, 2023' } }))
+      .toBe(Date.parse('8 May, 2023'));
+  });
+  it('uses the save time only for live saves', () => {
+    expect(saidAtOf({ source: 'agent', created_at: 123, metadata: {} })).toBe(123);
+    expect(saidAtOf({ source: 'claude-cowork', created_at: 123, metadata: {} })).toBeUndefined();
+    expect(saidAtOf({ source: 'chatgpt-extension', created_at: 123, metadata: {} })).toBeUndefined();
+  });
+});
+
+
+describe('dateNote', () => {
+  const mon = Date.UTC(2023, 4, 8, 15); // Monday 8 May 2023
+  const sun = Date.UTC(2023, 4, 7, 15); // Sunday 7 May 2023
+
+  it('turns relative phrases into dates from when they were said', () => {
+    const n = dateNote('I went to the support group yesterday, and camping last weekend.', mon)!;
+    expect(n).toContain('said 8 May 2023');
+    expect(n).toContain('"yesterday" = 7 May 2023');
+    expect(n).toContain('"last weekend" = the weekend of 6 May 2023');
+  });
+
+  it('gives month or week precision when that is all the phrase has', () => {
+    expect(dateNote('we moved last month', mon)).toContain('"last month" = April 2023');
+    expect(dateNote('busy last week', mon)).toContain('"last week" = the week of 1 May 2023');
+    expect(dateNote('Two weeks ago I adopted Coco', Date.UTC(2023, 7, 11))).toContain('around 28 July 2023');
+  });
+
+  it('on a Sunday, "next weekend" is the coming one; on a weekday it is left out', () => {
+    expect(dateNote('see you next weekend', sun)).toContain('"next weekend" = the weekend of 13 May 2023');
+    expect(dateNote('see you next weekend', mon)).toBeUndefined();
+  });
+
+  it('says nothing without a trustworthy "said" date or a relative phrase', () => {
+    expect(dateNote('yesterday was great', undefined)).toBeUndefined();
+    expect(dateNote('We met on 7 May 2023.', mon)).toBeUndefined();
+  });
+});
+
+describe('saidAtOf', () => {
+  it('uses an explicit date in metadata, including the LoCoMo format', () => {
+    expect(saidAtOf({ metadata: { timestamp: '1:56 pm on 8 May, 2023' }, source: 'import', created_at: 0 }))
+      .toBe(Date.parse('8 May, 2023'));
+  });
+  it('trusts the save time only for live saves, never for imported or captured chats', () => {
+    const t = Date.UTC(2026, 11, 19);
+    expect(saidAtOf({ metadata: {}, source: 'agent', created_at: t })).toBe(t);
+    expect(saidAtOf({ metadata: {}, source: 'claude-cowork', created_at: t })).toBeUndefined();
+    expect(saidAtOf({ metadata: {}, source: 'chatgpt-extension', created_at: t })).toBeUndefined();
+  });
+});

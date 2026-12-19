@@ -20,6 +20,7 @@
  *     the user's tool call.
  */
 import type { Memory, Provider, SaveMemoryInput } from './store/provider.js';
+import { dateNote } from './lib/date-anchors.js';
 import type { PluginRegistry } from './plugins/loader.js';
 import { importClaudeExport } from './import/claude.js';
 import { importOpenAIExport } from './import/openai.js';
@@ -85,6 +86,30 @@ async function runAfterRecall(
 // rest, memory_get(id) gives the full text.
 const PREVIEW_CHARS = 800;
 
+// Sources that save as things happen (an AI tool calling memory_save, a hook),
+// so the save time is also when the words were written.
+const LIVE_SOURCES = new Set(['agent', 'manual', 'hook', 'mcp', 'memory_save']);
+
+/**
+ * When the memory's words were said, if we can trust it. An explicit date in
+ * metadata wins; otherwise only live saves use created_at. Imports and
+ * captured chats are saved long after they were written, so for those we
+ * return nothing rather than convert "yesterday" against the import date.
+ */
+export function saidAtOf(m: Pick<Memory, 'metadata' | 'source' | 'created_at'>): number | undefined {
+  const md = (m.metadata ?? {}) as Record<string, unknown>;
+  for (const key of ['said_at', 'message_time', 'timestamp', 'conversation_date']) {
+    const v = md[key];
+    if (v == null || v === '') continue;
+    const t = typeof v === 'number' ? v : Date.parse(String(v).replace(/^(\d{1,2}:\d{2}\s*[ap]m)\s+on\s+/i, ''));
+    if (Number.isFinite(t)) return t;
+  }
+  if (LIVE_SOURCES.has(String(m.source ?? '').toLowerCase()) && Number.isFinite(m.created_at)) {
+    return m.created_at;
+  }
+  return undefined;
+}
+
 function toPreview(m: Memory) {
   const full = m.content ?? '';
   const truncated = full.length > PREVIEW_CHARS;
@@ -100,7 +125,14 @@ function toPreview(m: Memory) {
     score: m.score,
     created_at: m.created_at,
     updated_at: m.updated_at,
+    ...datesField(full, m),
   };
+}
+
+/** `dates: "said 8 May 2023 · \"yesterday\" = 7 May 2023"`, or nothing. */
+function datesField(text: string, m: Memory): { dates?: string } {
+  const note = dateNote(text, saidAtOf(m));
+  return note ? { dates: note } : {};
 }
 
 export const TOOL_DEFINITIONS = [
@@ -123,6 +155,7 @@ export const TOOL_DEFINITIONS = [
     name: 'memory_recall',
     description:
       'Search saved memories by relevance. Returns PREVIEWS (first ~800 chars) plus full length and id for each match. ' +
+      'When a memory uses relative dates ("yesterday", "last weekend") and we know when it was said, a `dates` field gives the real dates: use it instead of working them out from today. ' +
       'Use memory_get(id) to fetch the complete text of a specific result. ' +
       'Defaults to top 5 results. Search is hybrid (keyword + semantic), so the query can be a natural-language description. ' +
       'AUTO-SURFACES RUNBOOKS: if the query matches any saved procedural memory trigger phrase ' +
@@ -620,6 +653,7 @@ export async function handleToolCall(
         content_returned_chars: slice.length,
         content_truncated: truncated,
         content_next_offset: truncated ? offset + slice.length : null,
+        ...datesField(processed.content ?? '', processed),
       };
     }
     case 'memory_get_thread': {
@@ -688,6 +722,16 @@ export async function handleToolCall(
       const ns = (args.namespace as string) ?? 'claude-cowork';
       const limit = typeof args.limit === 'number' ? Math.max(1, Math.floor(args.limit)) : undefined;
       const probeOnly = Boolean(args.probe_only);
+      // Default per-call session cap. A cold import of a large backlog embeds
+      // every turn synchronously inside this one MCP call, which can exceed the
+      // client's request timeout. Capping bounds each call; because the import
+      // is idempotent and we order un-imported sessions first (below), repeated
+      // runs (e.g. the daily scheduled task) drain any backlog over time.
+      // Set to 0 / a huge number, or pass an explicit `limit`, to override.
+      const DEFAULT_COWORK_CAP = (() => {
+        const n = Number(process.env.MNUERON_COWORK_IMPORT_LIMIT);
+        return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 50;
+      })();
 
       const probe = probeClaudeCowork();
       if (!probe.found || probe.sessions.length === 0) {
@@ -704,7 +748,30 @@ export async function handleToolCall(
           namespace: ns,
         };
       }
-      const targets = limit ? probe.sessions.slice(0, limit) : probe.sessions;
+      // Order sessions so ones not yet in memory come first — this is what
+      // lets a capped run make forward progress instead of re-touching the
+      // same newest sessions every time. Best-effort: if the lookup fails we
+      // fall back to the probe's newest-first order.
+      let ordered = probe.sessions;
+      if (!probeOnly) {
+        try {
+          const existing = await provider.list({ namespace: ns, limit: 1_000_000 });
+          const done = new Set(
+            existing
+              .map((m) => m.source_ref)
+              .filter((r): r is string => typeof r === 'string' && r.startsWith('cowork:'))
+              .map((r) => r.slice('cowork:'.length)),
+          );
+          const fresh = probe.sessions.filter((s) => !done.has(s.sessionId));
+          const seen = probe.sessions.filter((s) => done.has(s.sessionId));
+          ordered = [...fresh, ...seen];
+        } catch {
+          /* keep probe order */
+        }
+      }
+      const effectiveLimit = limit ?? DEFAULT_COWORK_CAP;
+      const targets = ordered.slice(0, effectiveLimit);
+      const remaining = Math.max(0, probe.sessions.length - targets.length);
 
       const items: SaveMemoryInput[] = [];
       let empty = 0;
@@ -726,6 +793,8 @@ export async function handleToolCall(
       if (probeOnly) {
         return {
           would_import: items.length,
+          sessions_considered: targets.length,
+          remaining,
           empty_sessions: empty,
           parse_errors: parseErrors,
           total_sessions: probe.sessions.length,
@@ -747,11 +816,16 @@ export async function handleToolCall(
         ...result,
         namespace: ns,
         imported_sessions: items.length,
+        sessions_considered: targets.length,
+        remaining,
         empty_sessions: empty,
         parse_errors: parseErrors,
         dropped_by_plugin: droppedByPlugin,
         total_sessions: probe.sessions.length,
         scanned_roots: probe.scannedRoots,
+        ...(remaining > 0
+          ? { note: `${remaining} session(s) not imported this run (per-call cap ${effectiveLimit}). Re-run to continue; the daily sync will drain the backlog.` }
+          : {}),
       };
     }
     case 'import_file': {

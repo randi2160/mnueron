@@ -31,9 +31,45 @@ export interface Memory {
   source: string;
   source_ref?: string | null;
   metadata?: Record<string, unknown> | null;
+  /** Provider-agnostic media references attached to this memory. */
+  media?: MediaObject[] | null;
   score?: number | null;
   created_at?: number | null;
   updated_at?: number | null;
+}
+
+/**
+ * A locator for media bytes. mnueron stores a *reference*, never the bytes.
+ * `key` (+ bucket/region) is durable; `url` is a disposable cache that may
+ * expire — always prefer {@link Mnueron.resolveMediaUrl} for a fresh URL.
+ */
+export interface MediaRef {
+  kind: 's3' | 'gcs' | 'https' | 'provider-id' | 'data-uri';
+  bucket?: string;
+  key?: string;
+  region?: string;
+  url?: string | null;
+  [k: string]: unknown;
+}
+
+/** A provider-agnostic media object stored in a memory's `media` array. */
+export interface MediaObject {
+  type: 'image' | 'video' | 'audio' | 'model3d';
+  provider: string; // 'flux' | 'nightcafe' | 'ideogram' | 'midjourney' | 'dalle' | ...
+  ref: MediaRef;
+  external_id?: string;
+  prompt?: string;
+  model?: string;
+  params?: Record<string, unknown>;
+  thumb?: MediaRef;
+  created_at?: string;
+}
+
+/** Result of resolving a {@link MediaRef} into a viewable URL. */
+export interface ResolvedMedia {
+  url: string;
+  /** ISO timestamp when a presigned URL expires, or null if it doesn't. */
+  expires_at: string | null;
 }
 
 export interface Namespace {
@@ -75,6 +111,8 @@ export interface SaveOptions {
   source?: string;
   source_ref?: string;
   metadata?: Record<string, unknown>;
+  /** Provider-agnostic media references to attach (images, video, etc.). */
+  media?: MediaObject[];
 }
 
 export interface QueryOptions {
@@ -171,7 +209,7 @@ export class Mnueron {
     this.baseUrl = base.replace(/\/$/, '');
     this.headers = {
       Authorization: `Bearer ${apiKey}`,
-      'User-Agent': 'mnueron-typescript/0.3.1',
+      'User-Agent': 'mnueron-typescript/0.4.0',
       'Content-Type': 'application/json',
     };
     this.fetchImpl = opts.fetch ?? fetch;
@@ -189,8 +227,26 @@ export class Mnueron {
       source: opts.source ?? 'sdk',
       ...(opts.source_ref !== undefined ? { source_ref: opts.source_ref } : {}),
       ...(opts.metadata !== undefined ? { metadata: opts.metadata } : {}),
+      ...(opts.media !== undefined ? { media: opts.media } : {}),
     };
     return this.json<Memory>('POST', '/api/memories', body);
+  }
+
+  /**
+   * Resolve a stored {@link MediaRef} into a fresh, viewable URL. For `s3`/`gcs`
+   * refs the backend mints a short-lived presigned URL; for `https`/`data-uri`
+   * it passes the URL through. Call this at render time rather than persisting
+   * URLs, since presigned URLs expire.
+   *
+   * ```ts
+   * for (const m of hit.media ?? []) {
+   *   const { url } = await client.resolveMediaUrl(m.ref);
+   *   render(url);
+   * }
+   * ```
+   */
+  async resolveMediaUrl(ref: MediaRef): Promise<ResolvedMedia> {
+    return this.json<ResolvedMedia>('POST', '/api/media/resolve', { ref });
   }
 
   /** BM25 search via GET /api/memories?q=… with optional date / metadata filters. */

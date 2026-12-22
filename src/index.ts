@@ -25,6 +25,7 @@ import {
   ListToolsRequestSchema,
 } from '@modelcontextprotocol/sdk/types.js';
 import { loadConfig, makeProvider } from './config.js';
+import { preload as preloadEmbeddings } from './store/embeddings.js';
 import { RecallLogger, detectMcpClient } from './savings/recall-logger.js';
 import { TOOL_DEFINITIONS, handleToolCall } from './tools.js';
 import { loadPlugins, deactivatePlugins } from './plugins/loader.js';
@@ -32,6 +33,15 @@ import { loadPlugins, deactivatePlugins } from './plugins/loader.js';
 async function main() {
   const cfg = loadConfig();
   const provider = makeProvider(cfg);
+
+  // Warm the local embedding model in the background at startup so the first
+  // write/recall (and especially a cold cowork import) doesn't pay the ~25MB
+  // model download + load cost *inside* a tool call — that latency was what
+  // pushed memory_import_cowork past the MCP request timeout. Non-blocking and
+  // self-catching: if the model can't load we silently fall back to FTS-only.
+  if (cfg.mode === 'local') {
+    preloadEmbeddings().catch(() => {});
+  }
 
   // Provider-agnostic recall logger — writes to local SQLite at cfg.dbPath
   // regardless of whether `provider` is LocalProvider or RemoteProvider.
@@ -103,7 +113,7 @@ async function main() {
             [];
           recallLogger.logRecall(
             { query, namespace, model_id },
-            memories as Array<{ content?: string | null }>,
+            memories as Array<{ id?: string; namespace?: string; content?: string | null; source_ref?: string; created_at?: number }>,
           );
         } catch (capErr) {
           // Never fail the MCP tool call because logging stumbled.

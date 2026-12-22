@@ -22,7 +22,7 @@
 import 'dotenv/config';
 import express from 'express';
 import { Pool, PoolClient } from 'pg';
-import { createHash, randomUUID, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomUUID, randomBytes } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -428,15 +428,19 @@ app.post('/v1/memories', authMiddleware, async (req, res) => {
       [req.auth!.orgId, input.namespace],
     );
     const namespaceId = nsr.rows[0].id;
+    // `media` is a provider-agnostic array of media references (see
+    // docs/design/media-references.md). Optional + backward compatible.
+    const media = Array.isArray(raw.media) ? raw.media : [];
     const r = await c.query(
       `INSERT INTO memories
-         (org_id, namespace_id, created_by, content, tags, source, source_ref, metadata, embedding)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+         (org_id, namespace_id, created_by, content, tags, source, source_ref, metadata, media, embedding)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
        RETURNING id, created_at, updated_at`,
       [
         req.auth!.orgId, namespaceId, req.auth!.userId,
         input.content, input.tags ?? [], input.source ?? 'agent',
         input.source_ref ?? null, input.metadata ?? {},
+        JSON.stringify(media),
         embedding ? `[${embedding.join(',')}]` : null,
       ],
     );
@@ -456,6 +460,7 @@ app.post('/v1/memories', authMiddleware, async (req, res) => {
     source: input.source,
     source_ref: input.source_ref,
     metadata: input.metadata,
+    media: Array.isArray(raw.media) ? raw.media : [],
     created_at: +new Date(result.created_at),
     updated_at: +new Date(result.updated_at),
   });
@@ -528,6 +533,7 @@ app.post('/v1/memories/search', authMiddleware, async (req, res) => {
     source: r.source,
     source_ref: r.source_ref ?? undefined,
     metadata: r.metadata ?? undefined,
+    media: r.media ?? [],
     score: r.score,
     created_at: +new Date(r.created_at),
     updated_at: +new Date(r.updated_at),
@@ -675,6 +681,183 @@ app.delete('/v1/memories/:id', authMiddleware, async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Media: resolve a stored media reference into a viewable URL.
+//
+// mnueron stores a *reference* (provider + stable object key), never bytes.
+// This endpoint mints a fresh, viewable URL on demand:
+//   - https / data-uri  → passthrough (assumed public / inline)
+//   - s3 / gcs          → presign a short-lived GET if creds are configured,
+//                         else fall back to a cached ref.url if present
+//   - provider-id       → requires a provider adapter (not bundled)
+// See docs/design/media-references.md.
+// ---------------------------------------------------------------------------
+app.post('/v1/media/resolve', authMiddleware, async (req, res) => {
+  const ref = req.body?.ref;
+  if (!ref || typeof ref !== 'object') {
+    res.status(400).json({ error: 'ref object required' });
+    return;
+  }
+  const kind = (ref as any).kind;
+  try {
+    if (kind === 'https' || kind === 'data-uri') {
+      if (typeof (ref as any).url !== 'string') {
+        res.status(422).json({ error: `${kind} ref requires a url` });
+        return;
+      }
+      res.json({ url: (ref as any).url, expires_at: null });
+      return;
+    }
+    if (kind === 's3') {
+      const signed = presignS3Get(ref as any);
+      if (signed) { res.json(signed); return; }
+      if (typeof (ref as any).url === 'string') { res.json({ url: (ref as any).url, expires_at: null }); return; }
+      res.status(422).json({ error: 's3 ref needs server S3 creds (MNUERON_S3_*) or a cached url' });
+      return;
+    }
+    if (kind === 'gcs') {
+      if (typeof (ref as any).url === 'string') { res.json({ url: (ref as any).url, expires_at: null }); return; }
+      res.status(501).json({ error: 'gcs signing not configured; provide a cached url' });
+      return;
+    }
+    if (kind === 'provider-id') {
+      res.status(501).json({ error: 'provider-id resolution requires a provider adapter' });
+      return;
+    }
+    res.status(400).json({ error: `unknown ref.kind: ${String(kind)}` });
+  } catch (e: any) {
+    res.status(500).json({ error: e?.message ?? 'resolve failed' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Docs publishing — admin-authored documents that surface in the dashboard
+// "Docs" section. Two scopes: global product docs (org_id NULL) and per-org
+// docs. Visibility: draft | internal | public. See docs/design/docs-publishing.md.
+//
+// Docs are NOT under org RLS (global docs have NULL org_id), so every handler
+// runs on adminPool with explicit visibility + membership checks.
+// ---------------------------------------------------------------------------
+
+// GET /v1/docs — list docs visible to the caller.
+//   Always: global docs that are public (and, for the platform org's admins,
+//   global drafts/internal). Plus: the caller's org docs filtered by role.
+app.get('/v1/docs', authMiddleware, async (req, res) => {
+  const role = await getOrgRole(req.auth!.userId, req.auth!.orgId);
+  const isAdmin = isAdminRole(role);
+  const platformAdmin = await isPlatformAdmin(req.auth!.userId);
+  const { rows } = await adminPool.query(
+    `SELECT id, org_id, slug, title, category, visibility, created_by, created_at, updated_at
+       FROM docs
+      WHERE
+        -- global docs
+        (org_id IS NULL AND (visibility = 'public' OR visibility = 'internal' OR $3::bool))
+        -- this org's docs
+        OR (org_id = $1 AND (visibility IN ('public','internal') OR $2::bool))
+      ORDER BY (org_id IS NULL) DESC, category NULLS LAST, title`,
+    [req.auth!.orgId, isAdmin, platformAdmin],
+  );
+  res.json(rows.map(serializeDocRow));
+});
+
+// GET /v1/docs/:slug — fetch one doc body. Looks at the caller's org first,
+// then global. Respects visibility.
+app.get('/v1/docs/:slug', authMiddleware, async (req, res) => {
+  const role = await getOrgRole(req.auth!.userId, req.auth!.orgId);
+  const isAdmin = isAdminRole(role);
+  const platformAdmin = await isPlatformAdmin(req.auth!.userId);
+  const { rows } = await adminPool.query(
+    `SELECT * FROM docs
+      WHERE slug = $1 AND (org_id = $2 OR org_id IS NULL)
+      ORDER BY (org_id = $2) DESC
+      LIMIT 1`,
+    [req.params.slug, req.auth!.orgId],
+  );
+  const doc = rows[0];
+  if (!doc) { res.status(404).json({ error: 'doc not found' }); return; }
+  const canSee =
+    doc.visibility === 'public' ||
+    doc.visibility === 'internal' ||
+    (doc.org_id === null ? platformAdmin : isAdmin);
+  if (!canSee) { res.status(404).json({ error: 'doc not found' }); return; }
+  res.json(serializeDocRow(doc, true));
+});
+
+// POST /v1/docs — create a doc. Per-org docs require org admin/owner; global
+// docs require platform admin. Body: { slug, title, body_md?, category?,
+// visibility?, scope?: 'org'|'global' }.
+app.post('/v1/docs', authMiddleware, async (req, res) => {
+  const { slug, title, body_md, category, visibility, scope } = req.body ?? {};
+  if (typeof slug !== 'string' || !/^[a-z0-9][a-z0-9-]*$/.test(slug)) {
+    res.status(400).json({ error: 'valid slug required (lowercase, a-z0-9-)' }); return;
+  }
+  if (typeof title !== 'string' || !title) { res.status(400).json({ error: 'title required' }); return; }
+  const vis = visibility ?? 'draft';
+  if (!['draft', 'internal', 'public'].includes(vis)) { res.status(400).json({ error: 'invalid visibility' }); return; }
+  const global = scope === 'global';
+  const allowed = global
+    ? await isPlatformAdmin(req.auth!.userId)
+    : isAdminRole(await getOrgRole(req.auth!.userId, req.auth!.orgId));
+  if (!allowed) { res.status(403).json({ error: global ? 'platform admin required' : 'org admin required' }); return; }
+  try {
+    const { rows } = await adminPool.query(
+      `INSERT INTO docs (org_id, slug, title, body_md, category, visibility, created_by)
+       VALUES ($1, $2, $3, $4, $5, $6, $7)
+       RETURNING *`,
+      [global ? null : req.auth!.orgId, slug, title, body_md ?? '', category ?? null, vis, req.auth!.userId],
+    );
+    res.json(serializeDocRow(rows[0], true));
+  } catch (e: any) {
+    if (e?.code === '23505') { res.status(409).json({ error: 'a doc with that slug already exists in this scope' }); return; }
+    throw e;
+  }
+});
+
+// PATCH /v1/docs/:id — update fields, including visibility (this is "publish":
+// set visibility='public'). Same role rules as create.
+app.patch('/v1/docs/:id', authMiddleware, async (req, res) => {
+  const { rows: found } = await adminPool.query(`SELECT * FROM docs WHERE id = $1`, [req.params.id]);
+  const doc = found[0];
+  if (!doc) { res.status(404).json({ error: 'doc not found' }); return; }
+  const allowed = doc.org_id === null
+    ? await isPlatformAdmin(req.auth!.userId)
+    : (doc.org_id === req.auth!.orgId && isAdminRole(await getOrgRole(req.auth!.userId, req.auth!.orgId)));
+  if (!allowed) { res.status(403).json({ error: 'not permitted' }); return; }
+
+  const patch = req.body ?? {};
+  const sets: string[] = [];
+  const params: unknown[] = [];
+  let i = 1;
+  for (const col of ['title', 'body_md', 'category', 'visibility'] as const) {
+    if (patch[col] !== undefined) {
+      if (col === 'visibility' && !['draft', 'internal', 'public'].includes(patch[col])) {
+        res.status(400).json({ error: 'invalid visibility' }); return;
+      }
+      sets.push(`${col} = $${i++}`); params.push(patch[col]);
+    }
+  }
+  if (!sets.length) { res.status(400).json({ error: 'no updatable fields' }); return; }
+  sets.push(`updated_at = NOW()`);
+  params.push(req.params.id);
+  const { rows } = await adminPool.query(
+    `UPDATE docs SET ${sets.join(', ')} WHERE id = $${i} RETURNING *`, params,
+  );
+  res.json(serializeDocRow(rows[0], true));
+});
+
+// DELETE /v1/docs/:id — same role rules.
+app.delete('/v1/docs/:id', authMiddleware, async (req, res) => {
+  const { rows: found } = await adminPool.query(`SELECT * FROM docs WHERE id = $1`, [req.params.id]);
+  const doc = found[0];
+  if (!doc) { res.status(204).end(); return; }
+  const allowed = doc.org_id === null
+    ? await isPlatformAdmin(req.auth!.userId)
+    : (doc.org_id === req.auth!.orgId && isAdminRole(await getOrgRole(req.auth!.userId, req.auth!.orgId)));
+  if (!allowed) { res.status(403).json({ error: 'not permitted' }); return; }
+  await adminPool.query(`DELETE FROM docs WHERE id = $1`, [req.params.id]);
+  res.status(204).end();
+});
+
+// ---------------------------------------------------------------------------
 // Helpers used by the read endpoints above. Kept at the bottom so the route
 // definitions read top-down without forward-reference noise.
 // ---------------------------------------------------------------------------
@@ -713,10 +896,125 @@ function serializeMemoryRow(r: any) {
     source: r.source,
     source_ref: r.source_ref ?? undefined,
     metadata: r.metadata ?? undefined,
+    media: r.media ?? [],
     score: r.score ?? undefined,
     created_at: +new Date(r.created_at),
     updated_at: +new Date(r.updated_at),
   };
+}
+
+// ---------------------------------------------------------------------------
+// Docs + role helpers
+// ---------------------------------------------------------------------------
+
+// Platform staff who may author GLOBAL product docs are the owners/admins of
+// a designated org. Set MNUERON_PLATFORM_ORG_ID to that org's UUID. If unset,
+// global-doc writes are disabled (returns false for everyone).
+const PLATFORM_ORG_ID = process.env.MNUERON_PLATFORM_ORG_ID ?? '';
+
+async function getOrgRole(userId: string, orgId: string): Promise<string | null> {
+  const { rows } = await adminPool.query(
+    `SELECT role FROM org_members WHERE org_id = $1 AND user_id = $2`,
+    [orgId, userId],
+  );
+  return rows[0]?.role ?? null;
+}
+
+function isAdminRole(role: string | null): boolean {
+  return role === 'owner' || role === 'admin';
+}
+
+async function isPlatformAdmin(userId: string): Promise<boolean> {
+  if (!PLATFORM_ORG_ID) return false;
+  return isAdminRole(await getOrgRole(userId, PLATFORM_ORG_ID));
+}
+
+function serializeDocRow(r: any, withBody = false) {
+  return {
+    id: r.id,
+    org_id: r.org_id ?? null,
+    scope: r.org_id ? 'org' : 'global',
+    slug: r.slug,
+    title: r.title,
+    category: r.category ?? null,
+    visibility: r.visibility,
+    ...(withBody ? { body_md: r.body_md ?? '' } : {}),
+    created_by: r.created_by ?? null,
+    created_at: +new Date(r.created_at),
+    updated_at: +new Date(r.updated_at),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// S3 presigned GET (SigV4) — dependency-free, using only node:crypto.
+// Returns null when creds aren't configured so the caller can fall back to a
+// cached public URL. Configure with:
+//   MNUERON_S3_ACCESS_KEY, MNUERON_S3_SECRET_KEY, MNUERON_S3_REGION (default)
+//   MNUERON_S3_SESSION_TOKEN (optional, for temporary creds)
+//   MNUERON_MEDIA_URL_TTL    (seconds, default 300)
+// ref shape: { kind:'s3', bucket, key, region? }
+// ---------------------------------------------------------------------------
+function presignS3Get(ref: { bucket?: string; key?: string; region?: string }):
+  { url: string; expires_at: string } | null {
+  const accessKey = process.env.MNUERON_S3_ACCESS_KEY;
+  const secretKey = process.env.MNUERON_S3_SECRET_KEY;
+  if (!accessKey || !secretKey) return null;
+  if (!ref.bucket || !ref.key) return null;
+
+  const region = ref.region ?? process.env.MNUERON_S3_REGION ?? 'us-east-1';
+  const sessionToken = process.env.MNUERON_S3_SESSION_TOKEN;
+  const ttl = clampInt(process.env.MNUERON_MEDIA_URL_TTL, 300, 1, 604800);
+
+  const host = `${ref.bucket}.s3.${region}.amazonaws.com`;
+  // Encode each path segment but keep the slashes.
+  const canonicalUri = '/' + ref.key.split('/').map(encodeRfc3986).join('/');
+
+  const now = new Date();
+  const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, ''); // YYYYMMDDTHHMMSSZ
+  const dateStamp = amzDate.slice(0, 8);
+  const scope = `${dateStamp}/${region}/s3/aws4_request`;
+
+  const q: Record<string, string> = {
+    'X-Amz-Algorithm': 'AWS4-HMAC-SHA256',
+    'X-Amz-Credential': `${accessKey}/${scope}`,
+    'X-Amz-Date': amzDate,
+    'X-Amz-Expires': String(ttl),
+    'X-Amz-SignedHeaders': 'host',
+  };
+  if (sessionToken) q['X-Amz-Security-Token'] = sessionToken;
+
+  const canonicalQuery = Object.keys(q).sort()
+    .map((k) => `${encodeRfc3986(k)}=${encodeRfc3986(q[k])}`).join('&');
+  const canonicalHeaders = `host:${host}\n`;
+  const canonicalRequest = [
+    'GET', canonicalUri, canonicalQuery, canonicalHeaders, 'host', 'UNSIGNED-PAYLOAD',
+  ].join('\n');
+
+  const stringToSign = [
+    'AWS4-HMAC-SHA256', amzDate, scope,
+    createHash('sha256').update(canonicalRequest).digest('hex'),
+  ].join('\n');
+
+  const kDate = hmac(`AWS4${secretKey}`, dateStamp);
+  const kRegion = hmac(kDate, region);
+  const kService = hmac(kRegion, 's3');
+  const kSigning = hmac(kService, 'aws4_request');
+  const signature = hmac(kSigning, stringToSign).toString('hex');
+
+  const url = `https://${host}${canonicalUri}?${canonicalQuery}&X-Amz-Signature=${signature}`;
+  const expires_at = new Date(now.getTime() + ttl * 1000).toISOString();
+  return { url, expires_at };
+}
+
+function hmac(key: string | Buffer, data: string): Buffer {
+  return createHmac('sha256', key).update(data, 'utf8').digest();
+}
+
+// RFC-3986 encoding (encodeURIComponent leaves !*'() unescaped).
+function encodeRfc3986(s: string): string {
+  return encodeURIComponent(s).replace(
+    /[!*'()]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase(),
+  );
 }
 
 // ---------------------------------------------------------------------------

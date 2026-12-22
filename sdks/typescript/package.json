@@ -1,6 +1,6 @@
 {
   "name": "@mnueron/sdk",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "TypeScript SDK for the mnueron memory backend (hosted at mnueron.com)",
   "type": "module",
   "main": "./dist/index.cjs",

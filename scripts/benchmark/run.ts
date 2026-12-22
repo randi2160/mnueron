@@ -228,8 +228,13 @@ async function runSample(sample: LoComoSample, args: CliArgs): Promise<QAResult[
 }
 
 function scorecard(all: QAResult[]): void {
-  const total = all.reduce((s, r) => s + r.score, 0);
-  const avg = total / all.length;
+  // Standard LoCoMo protocol (Mem0 paper, arXiv:2504.19413): the overall
+  // score excludes category 5 (adversarial). Unanswerable adversarial
+  // questions are short-circuited to NO_ANSWER above, so including them
+  // would add free points. They are still listed below, but not scored.
+  const scored = all.filter(r => r.category !== 5);
+  const total = scored.reduce((s, r) => s + r.score, 0);
+  const avg = scored.length ? total / scored.length : 0;
   const byCategory = new Map<number, { sum: number; n: number }>();
   for (const r of all) {
     const bucket = byCategory.get(r.category) ?? { sum: 0, n: 0 };
@@ -247,13 +252,14 @@ function scorecard(all: QAResult[]): void {
   console.log('\n══════════════════════════════════════════════════════════════');
   console.log('  LoCoMo scorecard — mnueron');
   console.log('══════════════════════════════════════════════════════════════');
-  console.log(`  Overall (LLM judge):     ${(avg * 100).toFixed(2)}%  (n=${all.length})`);
+  console.log(`  Overall (LLM judge):     ${(avg * 100).toFixed(2)}%  (n=${scored.length}, adversarial excluded)`);
   console.log(`  Avg retrieval latency:   ${avgLatency.toFixed(1)} ms`);
   console.log(`  Avg tokens retrieved:    ${avgTokens.toFixed(0)}`);
   console.log('  ────────────────────────────────────────────────');
   for (const [cat, { sum, n }] of Array.from(byCategory.entries()).sort()) {
     const pct = (sum / n) * 100;
-    console.log(`  ${(catNames[cat] ?? `cat ${cat}`).padEnd(14)} ${pct.toFixed(2)}%  (n=${n})`);
+    const note = cat === 5 ? '  [not in overall]' : '';
+    console.log(`  ${(catNames[cat] ?? `cat ${cat}`).padEnd(14)} ${pct.toFixed(2)}%  (n=${n})${note}`);
   }
   console.log('══════════════════════════════════════════════════════════════');
   console.log('  Reference scores (independent runs vary by judge/model/seed):');

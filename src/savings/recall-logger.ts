@@ -25,6 +25,7 @@ import {
   approximateTokens,
   type RecallEventInput,
 } from './recall-event.js';
+import { RepeatTracker, type RepeatMemory } from './repeat-detector.js';
 
 export interface RecallLoggerOptions {
   /** Path to the local SQLite store. Defaults to ~/.mnueron/memories.db. */
@@ -41,7 +42,7 @@ export interface SearchLikeInput {
   model_id?: string | null;
 }
 
-export interface MemoryLike {
+export interface MemoryLike extends RepeatMemory {
   content?: string | null;
 }
 
@@ -52,6 +53,7 @@ export class RecallLogger {
   private insertStmt: Database.Statement | null = null;
   private nsBaselineStmt: Database.Statement | null = null;
   private globalBaselineStmt: Database.Statement | null = null;
+  private repeats: RepeatTracker | null = null;
   private ready = false;
   private warned = false;
 
@@ -76,6 +78,11 @@ export class RecallLogger {
       this.globalBaselineStmt = this.db.prepare(
         `SELECT COALESCE(SUM(LENGTH(content)), 0) AS chars FROM memories`,
       );
+      try {
+        this.repeats = new RepeatTracker(this.db);
+      } catch (e) {
+        this.warnOnce(`repeat tracker init failed: ${e instanceof Error ? e.message : e}`);
+      }
       this.ready = true;
       process.stderr.write(`[mnueron/recall-logger] ready dbPath=${opts.dbPath} client=${this.client}\n`);
     } catch (e) {
@@ -144,6 +151,16 @@ export class RecallLogger {
       process.stderr.write(`[mnueron/recall-logger] INSERTED id=${ev.id.slice(0, 8)} tokens_returned=${ev.tokens_returned} tokens_saved=${ev.tokens_baseline_capped - ev.tokens_returned}\n`);
     } catch (e) {
       this.warnOnce(`insert failed: ${e instanceof Error ? e.message : e}`);
+    }
+    // Repeat-context savings (the honest metric). Separate try so a failure
+    // here never affects the legacy row above, and never breaks recall.
+    try {
+      this.repeats?.track(returned, {
+        model_id: input.model_id ?? this.defaultModelId ?? null,
+        client: this.client,
+      });
+    } catch (e) {
+      this.warnOnce(`repeat insert failed: ${e instanceof Error ? e.message : e}`);
     }
   }
 

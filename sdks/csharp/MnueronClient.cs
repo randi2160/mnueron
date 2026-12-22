@@ -48,7 +48,39 @@ public record Memory(
     [property: JsonPropertyName("source_ref")] string? SourceRef = null,
     [property: JsonPropertyName("metadata")] Dictionary<string, JsonElement>? Metadata = null,
     [property: JsonPropertyName("created_at")] long? CreatedAt = null,
-    [property: JsonPropertyName("updated_at")] long? UpdatedAt = null
+    [property: JsonPropertyName("updated_at")] long? UpdatedAt = null,
+    /// <summary>Provider-agnostic media references attached to this memory.</summary>
+    [property: JsonPropertyName("media")] List<MediaObject>? Media = null
+);
+
+/// <summary>
+/// A locator for media bytes. mnueron stores a <i>reference</i>, never the
+/// bytes. <c>Key</c> (+ bucket/region) is durable; <c>Url</c> is a disposable
+/// cache that may expire — prefer <see cref="MnueronClient.ResolveMediaUrlAsync"/>.
+/// </summary>
+public record MediaRef(
+    [property: JsonPropertyName("kind")] string Kind,            // s3|gcs|https|provider-id|data-uri
+    [property: JsonPropertyName("bucket")] string? Bucket = null,
+    [property: JsonPropertyName("key")] string? Key = null,
+    [property: JsonPropertyName("region")] string? Region = null,
+    [property: JsonPropertyName("url")] string? Url = null
+);
+
+/// <summary>A provider-agnostic media object stored in a memory's media list.</summary>
+public record MediaObject(
+    [property: JsonPropertyName("type")] string Type,           // image|video|audio|model3d
+    [property: JsonPropertyName("provider")] string Provider,   // flux|nightcafe|ideogram|...
+    [property: JsonPropertyName("ref")] MediaRef Ref,
+    [property: JsonPropertyName("external_id")] string? ExternalId = null,
+    [property: JsonPropertyName("prompt")] string? Prompt = null,
+    [property: JsonPropertyName("model")] string? Model = null,
+    [property: JsonPropertyName("thumb")] MediaRef? Thumb = null
+);
+
+/// <summary>Result of resolving a <see cref="MediaRef"/> into a viewable URL.</summary>
+public record ResolvedMedia(
+    [property: JsonPropertyName("url")] string Url,
+    [property: JsonPropertyName("expires_at")] string? ExpiresAt = null
 );
 
 public record Namespace(
@@ -139,6 +171,7 @@ public sealed class MnueronClient : IDisposable, IAsyncDisposable
         string source = "sdk",
         string? sourceRef = null,
         IDictionary<string, object?>? metadata = null,
+        IEnumerable<MediaObject>? media = null,
         CancellationToken ct = default)
     {
         var body = new Dictionary<string, object?>
@@ -150,10 +183,25 @@ public sealed class MnueronClient : IDisposable, IAsyncDisposable
         };
         if (sourceRef is not null) body["source_ref"] = sourceRef;
         if (metadata is not null) body["metadata"] = metadata;
+        if (media is not null) body["media"] = media.ToArray();
 
         var resp = await _http.PostAsJsonAsync("api/memories", body, _jsonOpts, ct).ConfigureAwait(false);
         await EnsureSuccess(resp).ConfigureAwait(false);
         return (await resp.Content.ReadFromJsonAsync<Memory>(_jsonOpts, ct).ConfigureAwait(false))!;
+    }
+
+    /// <summary>
+    /// Resolve a stored <see cref="MediaRef"/> into a fresh, viewable URL. For
+    /// <c>s3</c>/<c>gcs</c> refs the backend mints a short-lived presigned URL;
+    /// <c>https</c>/<c>data-uri</c> refs pass through. Call at render time,
+    /// since presigned URLs expire.
+    /// </summary>
+    public async Task<ResolvedMedia> ResolveMediaUrlAsync(MediaRef @ref, CancellationToken ct = default)
+    {
+        var body = new Dictionary<string, object?> { ["ref"] = @ref };
+        var resp = await _http.PostAsJsonAsync("api/media/resolve", body, _jsonOpts, ct).ConfigureAwait(false);
+        await EnsureSuccess(resp).ConfigureAwait(false);
+        return (await resp.Content.ReadFromJsonAsync<ResolvedMedia>(_jsonOpts, ct).ConfigureAwait(false))!;
     }
 
     /// <summary>

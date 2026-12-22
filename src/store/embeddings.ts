@@ -82,8 +82,23 @@ export async function embed(text: string): Promise<Float32Array | null> {
 }
 
 /**
+ * Max texts handed to the model in a single forward pass. A cold cowork
+ * import can produce thousands of chunks; passing them all at once made
+ * one giant synchronous forward pass that blew memory and ran long enough
+ * to trip the MCP request timeout. We window the work into fixed-size
+ * sub-batches so each forward pass is bounded and the event loop gets to
+ * breathe between windows. Overridable via MNUERON_EMBED_BATCH_SIZE.
+ */
+const EMBED_BATCH_SIZE = (() => {
+  const n = Number(process.env.MNUERON_EMBED_BATCH_SIZE);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 32;
+})();
+
+/**
  * Batch generation. Faster than calling embed() N times because the model
- * processes them as a single forward pass when possible.
+ * processes them as a single forward pass when possible. Internally windowed
+ * into EMBED_BATCH_SIZE-sized sub-batches so a huge input can't produce one
+ * unbounded forward pass.
  */
 export async function embedBatch(texts: string[]): Promise<(Float32Array | null)[]> {
   const cleaned = texts.map(t => (t ?? '').trim());
@@ -92,17 +107,31 @@ export async function embedBatch(texts: string[]): Promise<(Float32Array | null)
 
   try {
     const p = await loadPipeline();
-    const results: (Float32Array | null)[] = [];
-    // Transformers.js batches naturally when given an array.
-    const out = await p(cleaned, { pooling: 'mean', normalize: true });
-    // out.dims = [N, 384]; out.data is a flat Float32Array of length N*384
-    const N = cleaned.length;
-    for (let i = 0; i < N; i++) {
-      if (!cleaned[i]) { results.push(null); continue; }
-      const start = i * EMBED_DIM;
-      const slice = new Float32Array(EMBED_DIM);
-      slice.set(out.data.slice(start, start + EMBED_DIM));
-      results.push(slice);
+    const results: (Float32Array | null)[] = new Array(cleaned.length).fill(null);
+
+    for (let offset = 0; offset < cleaned.length; offset += EMBED_BATCH_SIZE) {
+      const windowTexts = cleaned.slice(offset, offset + EMBED_BATCH_SIZE);
+      // Only embed the non-empty entries in this window; remember where each
+      // embedded row maps back to in `results`.
+      const nonEmpty: string[] = [];
+      const backRef: number[] = [];
+      for (let j = 0; j < windowTexts.length; j++) {
+        if (windowTexts[j]) {
+          nonEmpty.push(windowTexts[j]);
+          backRef.push(offset + j);
+        }
+      }
+      if (nonEmpty.length === 0) continue;
+
+      // Transformers.js batches naturally when given an array.
+      const out = await p(nonEmpty, { pooling: 'mean', normalize: true });
+      // out.dims = [nonEmpty.length, 384]; out.data is a flat Float32Array.
+      for (let k = 0; k < nonEmpty.length; k++) {
+        const start = k * EMBED_DIM;
+        const slice = new Float32Array(EMBED_DIM);
+        slice.set(out.data.slice(start, start + EMBED_DIM));
+        results[backRef[k]] = slice;
+      }
     }
     return results;
   } catch (e) {

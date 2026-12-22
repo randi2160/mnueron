@@ -12,6 +12,7 @@
 
 import type Database from 'better-sqlite3';
 import { getModelPricing, tokensToDollars, DEFAULT_MODEL_ID } from './pricing.js';
+import { getRepeatSavingsSummary, type RepeatSavingsSummary } from './repeat-detector.js';
 
 export type Window = 'day' | 'week' | 'month' | 'all';
 
@@ -26,6 +27,12 @@ export interface SavingsSummary {
   default_model_id: string;
   /** 14-day rolling sparkline — [{ day, savings_usd }]. Most recent last. */
   trend: Array<{ day: string; savings_usd: number; recalls: number }>;
+  /**
+   * Repeat-context savings: realistic, checkable estimate (see
+   * repeat-detector.ts). Prefer this over tokens_saved / dollars_saved,
+   * whose baseline assumes the whole namespace would have been pasted.
+   */
+  repeat?: RepeatSavingsSummary;
   /** Highest single-recall savings recently. */
   top_saves: Array<{
     namespace: string | null;
@@ -81,8 +88,11 @@ export function getSavingsSummary(
   window: Window = 'month',
   defaultModelId: string = DEFAULT_MODEL_ID,
 ): SavingsSummary {
-  if (!tableExists(db, 'recall_events')) return emptySummary(window, defaultModelId);
   const since = windowSinceMs(window);
+  const repeat = tableExists(db, 'repeat_events')
+    ? getRepeatSavingsSummary(db, since, defaultModelId)
+    : undefined;
+  if (!tableExists(db, 'recall_events')) return { ...emptySummary(window, defaultModelId), repeat };
 
   // Aggregate over the window. We compute dollars saved in JS rather than
   // SQL because the model_id varies per row and we want per-row pricing.
@@ -163,6 +173,7 @@ export function getSavingsSummary(
     dollars_saved: Math.round(dollars_saved * 100) / 100,
     ide_crashes_avoided,
     default_model_id: defaultModelId,
+    repeat,
     trend,
     top_saves: topSaves.slice(0, 5),
   };

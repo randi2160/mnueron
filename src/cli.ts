@@ -20,6 +20,7 @@ import { extractEntities } from './store/entity-extractor.js';
 import { cmdExplainError } from './runbook/explain.js';
 import { cmdRunbookCapture } from './runbook/capture.js';
 import { cmdRunbookAutoExtract } from './runbook/auto-extract.js';
+import { cmdAudit } from './audit/index.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_HOSTED_URL = 'https://www.mnueron.com';
@@ -48,6 +49,7 @@ async function main() {
     case 'explain-error': return cmdExplainError(rest);  // Terminal Copilot — paste-an-error → suggestions
     case 'runbook':      return cmdRunbook(rest);        // Terminal Copilot — capture/list/show
     case 'watch':        return cmdWatch(rest);
+    case 'audit':        return cmdAudit(rest);
     case 'help':
     case '--help':
     case '-h':
@@ -153,6 +155,15 @@ Commands:
        Example: mnueron watch --claude-cowork
                 mnueron watch --claude-cowork --interval 2 --ns elevizio
                 mnueron watch --claude-cowork --once
+
+  mnueron audit <scope>           Security/compliance readiness checks.
+       full                         Run every local readiness check.
+       auth|encryption|secrets|pii  Run one category.
+       hipaa|soc2|database|storage|backup|logging|vulnerabilities
+       supply-chain|isolation|tenancy|privacy|pentest|infrastructure|meetings
+       [--out <file>]               Write markdown or JSON report.
+       [--json]                     Emit machine-readable JSON.
+       Example: mnueron audit full --out mnueron-security-report.md
 
 Environment:
   MNUERON_DB_PATH    Local SQLite location (default: ~/.mnueron/memories.db)
@@ -478,7 +489,10 @@ async function cmdImport(args: string[]) {
 }
 
 async function cmdStats() {
-  const provider = makeProvider(loadConfig());
+  const cfg = loadConfig();
+  // First line says where memories go, so you can check a tool's mode at a glance.
+  console.log(cfg.mode === 'remote' ? `mode: hosted ${cfg.apiUrl}` : 'mode: local SQLite');
+  const provider = makeProvider(cfg);
   const namespaces = await provider.namespaces();
   await provider.close();
   if (namespaces.length === 0) {
@@ -749,7 +763,7 @@ async function cmdMigrateToHosted(args: string[]) {
   }
 
   if (!url || !token) {
-    console.error(`Usage: mnueron migrate-to-hosted --url <https://api.mnueron.com> --token <mnu_...>`);
+    console.error(`Usage: mnueron migrate-to-hosted --url <https://www.mnueron.com> --token <mnu_...>`);
     console.error(`Tip: sign up at the hosted dashboard to get your token, then paste here.`);
     process.exit(1);
   }

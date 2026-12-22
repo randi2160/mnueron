@@ -278,6 +278,27 @@
 
   .single-memory .b-body { line-height: 1.6; white-space: pre-wrap; }
 
+  /* Media gallery (image/video references attached to a memory) */
+  .media-gallery {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+    gap: 12px; margin-bottom: 16px;
+  }
+  .media-figure { margin: 0; display: flex; flex-direction: column; gap: 6px; }
+  .media-figure img {
+    width: 100%; height: auto; border-radius: 8px; display: block;
+    border: 1px solid var(--border, #2a2e36); background: var(--bg-dim, #1a1d22);
+  }
+  .media-ph {
+    aspect-ratio: 1 / 1; border-radius: 8px;
+    border: 1px dashed var(--border, #2a2e36); background: var(--bg-dim, #1a1d22);
+    display: flex; align-items: center; justify-content: center;
+  }
+  .media-ph span { color: var(--fg-dim, #8a909a); font-size: 12px; text-transform: lowercase; }
+  .media-figure figcaption {
+    color: var(--fg-dim, #8a909a); font-size: 12px; line-height: 1.4;
+    overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  }
+
   /* Drop overlay */
   .drop-overlay {
     position: fixed; inset: 0; background: rgba(15, 17, 21, 0.85);
@@ -330,6 +351,14 @@
       <div class="row"><span class="k">conversations</span><span class="v" id="stat-threads">–</span></div>
       <div class="row"><span class="k">namespaces</span><span class="v" id="stat-ns">–</span></div>
       <div class="row"><span class="k">last activity</span><span class="v" id="stat-latest">–</span></div>
+    </div>
+
+    <div class="nslabel">savings · last 7 days</div>
+    <div class="stats" id="savings" title="Estimate. Counts context saved in an earlier session that mnueron supplied, once per source per session.">
+      <div class="row"><span class="k">context carried over</span><span class="v" id="sav-carried">–</span></div>
+      <div class="row"><span class="k">time saved (est.)</span><span class="v" id="sav-time">–</span></div>
+      <div class="row"><span class="k">tokens saved</span><span class="v" id="sav-tokens">–</span></div>
+      <div class="row"><span class="k">cost saved (est.)</span><span class="v" id="sav-dollars">–</span></div>
     </div>
 
     <div class="nslabel">namespaces</div>
@@ -469,6 +498,26 @@
       document.getElementById('stat-ns').textContent = s.namespaces ?? '–';
       document.getElementById('stat-latest').textContent = fmtDate(s.latest);
     } catch (e) { toast('stats: ' + e.message, 'err'); }
+    loadSavings();
+  }
+
+  // Repeat-context savings (src/savings/repeat-detector.ts). Fails quietly:
+  // a missing number shouldn't toast over the memory list.
+  async function loadSavings() {
+    const set = (id, v) => { document.getElementById(id).textContent = v; };
+    try {
+      const s = await api('/api/savings/summary?window=week');
+      const r = s.repeat;
+      if (!r) { ['sav-carried','sav-time','sav-tokens','sav-dollars'].forEach(id => set(id, '–')); return; }
+      const mins = r.minutes_saved_estimate;
+      set('sav-carried', r.context_carried_over.toLocaleString());
+      set('sav-time', mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins} min`);
+      set('sav-tokens', r.tokens_saved.toLocaleString());
+      set('sav-dollars', '$' + r.dollars_saved.toFixed(2));
+      if (r.method) document.getElementById('savings').title = r.method;
+    } catch {
+      ['sav-carried','sav-time','sav-tokens','sav-dollars'].forEach(id => set(id, '–'));
+    }
   }
 
   async function loadNamespaces() {
@@ -649,6 +698,60 @@
     }
   }
 
+  // ─── media (provider-agnostic image/video references) ────────────────
+  // A memory's `media` array holds references, not bytes. We render a
+  // placeholder immediately, then resolve each ref to a viewable URL via
+  // POST /api/media/resolve (presigned for s3/gcs, passthrough for https).
+  // On any failure we keep the placeholder so the layout never breaks.
+  function renderMediaGallery(media) {
+    if (!Array.isArray(media) || media.length === 0) return '';
+    const figures = media.map((mm, i) => {
+      const ref = mm?.thumb || mm?.ref;
+      const cap = escapeHtml(mm?.prompt || mm?.model || mm?.provider || '');
+      const refAttr = ref ? escapeHtml(JSON.stringify(ref)) : '';
+      return `<figure class="media-figure" data-ref="${refAttr}" data-idx="${i}">
+        <div class="media-ph"><span>${escapeHtml((mm?.type || 'media'))}</span></div>
+        ${cap ? `<figcaption>${cap}</figcaption>` : ''}
+      </figure>`;
+    }).join('');
+    return `<div class="media-gallery">${figures}</div>`;
+  }
+
+  async function hydrateMedia(rootEl) {
+    const figs = rootEl.querySelectorAll('.media-figure[data-ref]');
+    for (const fig of figs) {
+      const raw = fig.getAttribute('data-ref');
+      if (!raw) continue;
+      let ref;
+      try { ref = JSON.parse(raw); } catch { continue; }
+      // https/data-uri refs with an inline url need no round-trip.
+      if ((ref.kind === 'https' || ref.kind === 'data-uri') && ref.url) {
+        swapInImage(fig, ref.url);
+        continue;
+      }
+      try {
+        const res = await api('/api/media/resolve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ref }),
+        });
+        if (res && res.url) swapInImage(fig, res.url);
+      } catch { /* keep placeholder */ }
+    }
+  }
+
+  function swapInImage(fig, url) {
+    const img = new Image();
+    img.loading = 'lazy';
+    img.alt = '';
+    img.onload = () => {
+      const ph = fig.querySelector('.media-ph');
+      if (ph) ph.replaceWith(img);
+    };
+    img.onerror = () => { /* keep placeholder */ };
+    img.src = url;
+  }
+
   async function loadMemoryDetail(id) {
     const dEl = document.getElementById('detail');
     dEl.innerHTML = `<div class="detail-empty">Loading…</div>`;
@@ -676,12 +779,14 @@
           </div>
         </div>
         <div class="detail-body">
+          ${renderMediaGallery(m.media)}
           <div class="single-memory bubble ${role === 'user' ? 'role-user' : role === 'assistant' ? 'role-assistant' : ''}">
             <div class="b-body">${renderMarkdown(m.content)}</div>
           </div>
         </div>
       `;
       dEl.innerHTML = headerHtml;
+      hydrateMedia(dEl);
       if (parentRef) {
         document.getElementById('show-thread').addEventListener('click', () => {
           state.selectedId = parentRef;

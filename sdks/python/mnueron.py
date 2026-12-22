@@ -48,6 +48,10 @@ class Memory:
     score: Optional[float] = None
     source_ref: Optional[str] = None
     metadata: Optional[Dict[str, Any]] = None
+    # Provider-agnostic media references (images, video, ...). Each item is a
+    # plain dict: {type, provider, ref:{kind,bucket,key,region,url}, ...}.
+    # See docs/design/media-references.md.
+    media: List[Dict[str, Any]] = field(default_factory=list)
     created_at: Optional[int] = None
     updated_at: Optional[int] = None
 
@@ -62,6 +66,7 @@ class Memory:
             score=d.get("score"),
             source_ref=d.get("source_ref"),
             metadata=d.get("metadata"),
+            media=d.get("media") or [],
             created_at=d.get("created_at"),
             updated_at=d.get("updated_at"),
         )
@@ -125,7 +130,7 @@ class MnueronError(Exception):
 # ---------------------------------------------------------------------------
 
 DEFAULT_BASE = "https://www.mnueron.com"
-_UA = "mnueron-python/0.3.1"
+_UA = "mnueron-python/0.4.0"
 
 
 def _build_list_params(
@@ -223,8 +228,15 @@ class Mnueron:
         source: str = "sdk",
         source_ref: Optional[str] = None,
         metadata: Optional[Mapping[str, Any]] = None,
+        media: Optional[Sequence[Mapping[str, Any]]] = None,
     ) -> Memory:
-        """Insert one memory. Returns the persisted row (with id, timestamps)."""
+        """Insert one memory. Returns the persisted row (with id, timestamps).
+
+        ``media`` is an optional list of provider-agnostic media references —
+        e.g. ``[{"type":"image","provider":"flux","ref":{"kind":"s3",
+        "bucket":"b","key":"gen/x.png"}}]``. mnueron stores the reference, not
+        the bytes; resolve a viewable URL later with ``resolve_media_url``.
+        """
         body: Dict[str, Any] = {
             "content": content,
             "namespace": namespace,
@@ -235,7 +247,18 @@ class Mnueron:
             body["source_ref"] = source_ref
         if metadata is not None:
             body["metadata"] = dict(metadata)
+        if media is not None:
+            body["media"] = [dict(m) for m in media]
         return Memory.from_dict(_check_response(self._client.post("/api/memories", json=body)))
+
+    def resolve_media_url(self, ref: Mapping[str, Any]) -> Dict[str, Any]:
+        """Resolve a media ``ref`` into a fresh viewable URL.
+
+        Returns ``{"url": str, "expires_at": str | None}``. For ``s3``/``gcs``
+        refs the backend mints a short-lived presigned URL; ``https``/``data-uri``
+        refs pass through. Call at render time — presigned URLs expire.
+        """
+        return _check_response(self._client.post("/api/media/resolve", json={"ref": dict(ref)})) or {}
 
     def search(
         self,
@@ -459,7 +482,15 @@ class AsyncMnueron:
         for k in ("source_ref", "metadata"):
             if kwargs.get(k) is not None:
                 body[k] = kwargs[k]
+        if kwargs.get("media") is not None:
+            body["media"] = [dict(m) for m in kwargs["media"]]
         return Memory.from_dict(_check_response(await self._client.post("/api/memories", json=body)))
+
+    async def resolve_media_url(self, ref: Mapping[str, Any]) -> Dict[str, Any]:
+        """Async mirror of :meth:`Mnueron.resolve_media_url`."""
+        return _check_response(
+            await self._client.post("/api/media/resolve", json={"ref": dict(ref)})
+        ) or {}
 
     async def search(
         self,

@@ -1,0 +1,425 @@
+openapi: 3.1.0
+info:
+  title: mnueron API
+  version: "0.4.0"
+  description: |
+    HTTP API for the mnueron memory backend — the universal, language-agnostic
+    way to integrate mnueron (any language, curl, serverless, workflow tools).
+    The TypeScript, Python, and C# SDKs are thin wrappers over this surface.
+
+    **Auth:** every endpoint except `/health`, signup, and login requires a
+    bearer token: `Authorization: Bearer mnu_...`. A token resolves to a
+    `(user, org)` pair; all data access is isolated to that org via Postgres
+    row-level security.
+
+    **Multi-tenancy & per-end-user scoping.** Memories belong to an org and a
+    namespace. An org's *own* end users are carried in `metadata.end_user_id`
+    and filtered via `metadata_filter` — see the media-references design doc.
+
+    **Path note.** Canonical paths are under `/v1` (this spec). The hosted
+    website also exposes them under `/api/*` as a proxy alias, which is what
+    the bundled SDKs call.
+  license:
+    name: Apache-2.0
+
+servers:
+  - url: https://www.mnueron.com
+    description: Hosted backend (paths also available under /api/*)
+  - url: http://localhost:3111
+    description: Local server (server/index.ts)
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: memories
+  - name: media
+  - name: docs
+  - name: namespaces
+  - name: auth
+
+paths:
+  /health:
+    get:
+      tags: [auth]
+      summary: Liveness probe
+      security: []
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok: { type: boolean }
+
+  /v1/memories:
+    post:
+      tags: [memories]
+      summary: Save a memory (optionally with media references)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SaveMemoryInput" }
+      responses:
+        "200":
+          description: The persisted memory
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Memory" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    get:
+      tags: [memories]
+      summary: List memories (newest first) with filters
+      parameters:
+        - { name: namespace, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string }, description: "BM25 query; when present, acts as search" }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+        - { name: created_after, in: query, schema: { type: integer }, description: epoch ms }
+        - { name: created_before, in: query, schema: { type: integer } }
+        - name: metadata_filter
+          in: query
+          schema: { type: string }
+          description: 'JSON-encoded object for top-level containment, e.g. {"end_user_id":"u_1"}'
+      responses:
+        "200":
+          description: Array of memories
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Memory" }
+
+  /v1/memories/search:
+    post:
+      tags: [memories]
+      summary: Hybrid recall (BM25 + vector via reciprocal-rank fusion)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: { type: string }
+                namespace: { type: string }
+                k: { type: integer, default: 10 }
+                tags:
+                  type: array
+                  items: { type: string }
+                metadata_filter:
+                  type: object
+                  additionalProperties: true
+                  description: 'e.g. { "end_user_id": "elevizio_user_8831" }'
+      responses:
+        "200":
+          description: Ranked matches (each carries a `score` and any `media`)
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Memory" }
+
+  /v1/memories/{id}:
+    get:
+      tags: [memories]
+      summary: Fetch one memory by id
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200":
+          description: The memory
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Memory" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      tags: [memories]
+      summary: Delete a memory
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "204": { description: Deleted }
+
+  /v1/media/resolve:
+    post:
+      tags: [media]
+      summary: Resolve a media reference into a viewable URL
+      description: |
+        mnueron stores a *reference* (provider + stable object key), never the
+        bytes. This mints a fresh URL on demand: `https`/`data-uri` pass
+        through; `s3`/`gcs` are presigned (short-lived) when server creds are
+        configured, else fall back to a cached `url`; `provider-id` requires a
+        provider adapter.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ref]
+              properties:
+                ref: { $ref: "#/components/schemas/MediaRef" }
+      responses:
+        "200":
+          description: A viewable URL (and optional expiry for presigned URLs)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ResolvedMedia" }
+        "422":
+          description: Ref could not be resolved (no signer + no cached url)
+        "501":
+          description: Resolution requires a provider adapter not configured
+
+  /v1/namespaces:
+    get:
+      tags: [namespaces]
+      summary: List namespaces with counts
+      responses:
+        "200":
+          description: Namespaces
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/Namespace" }
+
+  /v1/docs:
+    get:
+      tags: [docs]
+      summary: List docs visible to the caller (no bodies)
+      responses:
+        "200":
+          description: Docs
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { $ref: "#/components/schemas/DocSummary" }
+    post:
+      tags: [docs]
+      summary: Create a doc (org admin for org scope; platform admin for global)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CreateDocInput" }
+      responses:
+        "200":
+          description: Created doc
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Doc" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { description: Slug already exists in this scope }
+
+  /v1/docs/{slug}:
+    get:
+      tags: [docs]
+      summary: Fetch one doc with body (org doc shadows global of same slug)
+      parameters: [{ name: slug, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200":
+          description: The doc
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Doc" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /v1/docs/{id}:
+    patch:
+      tags: [docs]
+      summary: Update a doc; set visibility=public to publish
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                body_md: { type: string }
+                category: { type: string }
+                visibility: { $ref: "#/components/schemas/Visibility" }
+      responses:
+        "200":
+          description: Updated doc
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Doc" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      tags: [docs]
+      summary: Delete a doc
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "204": { description: Deleted }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: mnu_token
+
+  responses:
+    BadRequest:
+      description: Invalid request
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Missing or invalid bearer token
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Authenticated but not permitted
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Not found
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: { type: string }
+
+    MediaRef:
+      type: object
+      description: A locator for media bytes. `key` (+bucket/region) is durable; `url` is a disposable cache.
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [s3, gcs, https, provider-id, data-uri]
+        bucket: { type: string }
+        key: { type: string }
+        region: { type: string }
+        url: { type: [string, "null"] }
+      additionalProperties: true
+
+    MediaObject:
+      type: object
+      required: [type, provider, ref]
+      properties:
+        type:
+          type: string
+          enum: [image, video, audio, model3d]
+        provider:
+          type: string
+          description: "flux | nightcafe | ideogram | midjourney | dalle | stable-diffusion | leonardo | ..."
+        ref: { $ref: "#/components/schemas/MediaRef" }
+        external_id: { type: string }
+        prompt: { type: string }
+        model: { type: string }
+        params: { type: object, additionalProperties: true }
+        thumb: { $ref: "#/components/schemas/MediaRef" }
+        created_at: { type: string, format: date-time }
+
+    ResolvedMedia:
+      type: object
+      required: [url]
+      properties:
+        url: { type: string, format: uri }
+        expires_at:
+          type: [string, "null"]
+          format: date-time
+          description: When a presigned URL expires; null if non-expiring.
+
+    SaveMemoryInput:
+      type: object
+      required: [content]
+      properties:
+        content: { type: string }
+        namespace: { type: string, default: default }
+        tags:
+          type: array
+          items: { type: string }
+        source: { type: string, default: agent }
+        source_ref:
+          type: string
+          description: Round-trip key back to the client's DB, e.g. "flux:<jobId>".
+        metadata:
+          type: object
+          additionalProperties: true
+          description: Arbitrary JSON. Carry `end_user_id` here for per-user recall.
+        media:
+          type: array
+          items: { $ref: "#/components/schemas/MediaObject" }
+
+    Memory:
+      type: object
+      properties:
+        id: { type: string }
+        namespace: { type: string }
+        content: { type: string }
+        tags:
+          type: array
+          items: { type: string }
+        source: { type: string }
+        source_ref: { type: [string, "null"] }
+        metadata: { type: [object, "null"], additionalProperties: true }
+        media:
+          type: array
+          items: { $ref: "#/components/schemas/MediaObject" }
+        score: { type: [number, "null"] }
+        created_at: { type: [integer, "null"], description: epoch ms }
+        updated_at: { type: [integer, "null"] }
+
+    Namespace:
+      type: object
+      properties:
+        name: { type: string }
+        count: { type: integer }
+        last_updated: { type: integer }
+
+    Visibility:
+      type: string
+      enum: [draft, internal, public]
+
+    DocSummary:
+      type: object
+      properties:
+        id: { type: string }
+        org_id: { type: [string, "null"] }
+        scope: { type: string, enum: [org, global] }
+        slug: { type: string }
+        title: { type: string }
+        category: { type: [string, "null"] }
+        visibility: { $ref: "#/components/schemas/Visibility" }
+        created_by: { type: [string, "null"] }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+
+    Doc:
+      allOf:
+        - $ref: "#/components/schemas/DocSummary"
+        - type: object
+          properties:
+            body_md: { type: string }
+
+    CreateDocInput:
+      type: object
+      required: [slug, title]
+      properties:
+        slug: { type: string, pattern: "^[a-z0-9][a-z0-9-]*$" }
+        title: { type: string }
+        body_md: { type: string }
+        category: { type: string }
+        visibility: { $ref: "#/components/schemas/Visibility" }
+        scope:
+          type: string
+          enum: [org, global]
+          default: org
+          description: "global requires platform admin (MNUERON_PLATFORM_ORG_ID)."

@@ -12,6 +12,8 @@
 
 import * as vscode from "vscode";
 
+import { getToken } from "./auth.js";
+
 const HOSTED_BASE_URL =
   vscode.workspace.getConfiguration("mnueron").get<string>("hostedUrl") ??
   "https://mnueron.com";
@@ -100,11 +102,11 @@ export class MnueronSuggestionsProvider implements vscode.WebviewViewProvider {
     this.view.webview.postMessage({ type: "loading" });
 
     try {
-      const apiToken = vscode.workspace.getConfiguration("mnueron").get<string>("apiToken");
+      const apiToken = getToken();
       if (!apiToken) {
         this.view.webview.postMessage({
           type: "error",
-          message: "Set 'mnueron.apiToken' in VS Code settings to enable suggestions.",
+          message: "Run 'mnueron: Sign in' from the command palette to enable suggestions.",
         });
         return;
       }
@@ -140,7 +142,7 @@ export class MnueronSuggestionsProvider implements vscode.WebviewViewProvider {
   }
 
   private async logOutcome(outcomeId: string, action: string, actedOnId?: string): Promise<void> {
-    const apiToken = vscode.workspace.getConfiguration("mnueron").get<string>("apiToken");
+    const apiToken = getToken();
     if (!apiToken || !outcomeId) return;
     try {
       await fetch(`${HOSTED_BASE_URL}/api/recall/suggestion-outcome`, {

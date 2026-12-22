@@ -27,12 +27,15 @@ import * as path from 'node:path';
 
 import { MnueronClient, Memory } from './client.js';
 import { MnueronSuggestionsProvider } from './suggestions-view.js';
+import { cmdSignIn, cmdSignOut, getToken, initAuth, onDidChangeToken } from './auth.js';
 
 let client: MnueronClient;
 let statusBar: vscode.StatusBarItem;
 let memoryProvider: MemoryTreeProvider;
 
-export function activate(context: vscode.ExtensionContext) {
+export async function activate(context: vscode.ExtensionContext) {
+  // Load the token from secure storage (and move any old settings.json token there) first.
+  await initAuth(context);
   client = makeClient();
 
   memoryProvider = new MemoryTreeProvider();
@@ -65,6 +68,17 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.commands.registerCommand('mnueron.refreshSidebar', () => memoryProvider.refresh()),
     vscode.commands.registerCommand('mnueron.switchNamespace', cmdSwitchNamespace),
     vscode.commands.registerCommand('mnueron.openDashboard', cmdOpenDashboard),
+    vscode.commands.registerCommand('mnueron.signIn', () => cmdSignIn(context, settings().hostedUrl)),
+    vscode.commands.registerCommand('mnueron.signOut', () => cmdSignOut(context)),
+  );
+
+  // Re-init client when the token changes (sign in / sign out / another window)
+  context.subscriptions.push(
+    onDidChangeToken(() => {
+      client = makeClient();
+      memoryProvider.refresh();
+      refreshStatusBar();
+    }),
   );
 
   // Re-init client whenever settings change
@@ -363,7 +377,7 @@ function settings(): Settings {
     mode: c.get<'local' | 'hosted'>('mode', 'local'),
     hostedUrl: c.get<string>('hostedUrl', 'https://www.mnueron.com'),
     localUrl: c.get<string>('localUrl', 'http://127.0.0.1:3122'),
-    apiToken: c.get<string>('apiToken', ''),
+    apiToken: getToken(),
     activeNamespace: c.get<string>('activeNamespace', 'vscode'),
     ambientContext: c.get<boolean>('ambientContext', false),
   };

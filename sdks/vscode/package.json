@@ -1,8 +1,8 @@
 {
   "name": "mnueron-vscode",
-  "displayName": "mnueron \u2014 AI memory",
-  "description": "Save, search, and inject memories from mnueron \u2014 works alongside Copilot, Cursor, and Cline.",
-  "version": "0.1.10",
+  "displayName": "mnueron — AI memory",
+  "description": "Save, search, and inject memories from mnueron — works alongside Copilot, Cursor, and Cline.",
+  "version": "0.1.11",
   "publisher": "mnueron",
   "engines": {
     "vscode": "^1.85.0"
@@ -34,7 +34,7 @@
       },
       {
         "command": "mnueron.recall",
-        "title": "mnueron: Recall memory\u2026",
+        "title": "mnueron: Recall memory…",
         "icon": "$(search)"
       },
       {
@@ -55,6 +55,14 @@
       {
         "command": "mnueron.openDashboard",
         "title": "mnueron: Open dashboard in browser"
+      },
+      {
+        "command": "mnueron.signIn",
+        "title": "mnueron: Sign in (save API token securely)"
+      },
+      {
+        "command": "mnueron.signOut",
+        "title": "mnueron: Sign out"
       }
     ],
     "keybindings": [
@@ -140,7 +148,8 @@
         "mnueron.apiToken": {
           "type": "string",
           "default": "",
-          "description": "Bearer token (mnu_\u2026) for hosted mode. Issue one at /account-settings/tokens. Leave blank for local mode."
+          "description": "Deprecated: use 'mnueron: Sign in'. Any value here is moved to VS Code's secure storage and cleared.",
+          "deprecationMessage": "Run 'mnueron: Sign in' instead. Tokens in settings are moved to secure storage automatically."
         },
         "mnueron.activeNamespace": {
           "type": "string",

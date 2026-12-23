@@ -309,7 +309,7 @@
     "watch": "tsc -p tsconfig.json --watch",
     "vscode:prepublish": "npm run build",
     "package": "vsce package",
-    "test:studio": "node test/studio-panel.test.cjs ./dist && node test/studio-devmode.test.cjs ./dist && node test/studio-conversations.test.cjs ./dist && node test/studio-runtime.test.cjs ./dist && node test/studio-tests-index.test.cjs ./dist"
+    "test:studio": "node test/studio-panel.test.cjs ./dist && node test/studio-devmode.test.cjs ./dist && node test/studio-conversations.test.cjs ./dist && node test/studio-runtime.test.cjs ./dist && node test/studio-tests-index.test.cjs ./dist && node test/studio-stream.test.cjs ./dist"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

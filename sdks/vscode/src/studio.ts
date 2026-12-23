@@ -71,6 +71,55 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<{ ok: true;
   return { ok: true, data: j as T };
 }
 
+/**
+ * POST with stream:true and read Server-Sent Events: status and text as they
+ * arrive, then the final JSON (same shape as a non-streaming reply). Falls
+ * back to a plain JSON reply if the server doesn't stream. Exported for tests.
+ */
+export async function apiStream<T>(path: string, body: Record<string, unknown>, onEvent: (event: string, data: Record<string, unknown>) => void, signal?: AbortSignal): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string; why?: string[]; detail?: string }> {
+  const token = getToken();
+  if (!token) return { ok: false, status: 401, error: "Run 'mnueron: Sign in' first." };
+  const { hostedUrl } = cfg();
+  let r: Response;
+  try {
+    r = await fetch(`${hostedUrl}${path}`, { method: 'POST', signal, headers: { 'content-type': 'application/json', accept: 'text/event-stream', authorization: `Bearer ${token}` }, body: JSON.stringify({ ...body, stream: true }) });
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') return { ok: false, status: 499, error: 'Stopped.' };
+    return { ok: false, status: 0, error: `Couldn't reach ${hostedUrl}: ${(e as Error).message}` };
+  }
+  const fail = (j: Record<string, unknown>, status: number) => ({ ok: false as const, status, error: typeof j.error === 'string' ? j.error : `HTTP ${status}`, why: Array.isArray(j.why) ? (j.why as string[]) : undefined, detail: [j.reason && `reason=${j.reason}`, j.mode && `mode=${j.mode}`, j.request_id && `request=${j.request_id}`].filter(Boolean).join(' ') || undefined });
+  if (!(r.headers.get('content-type') ?? '').includes('text/event-stream') || !r.body) {
+    const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+    return r.ok ? { ok: true, data: j as T } : fail(j, r.status);
+  }
+  const reader = r.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  let final: { ok: true; data: T } | ReturnType<typeof fail> | null = null;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let k: number;
+      while ((k = buf.indexOf('\n\n')) >= 0) {
+        const raw = buf.slice(0, k); buf = buf.slice(k + 2);
+        const event = /^event: (.+)$/m.exec(raw)?.[1]?.trim() ?? 'message';
+        const dataLine = raw.split('\n').filter((l) => l.startsWith('data: ')).map((l) => l.slice(6)).join('\n');
+        let data: Record<string, unknown> = {};
+        try { data = JSON.parse(dataLine || '{}'); } catch { continue; }
+        if (event === 'done') final = { ok: true, data: data as T };
+        else if (event === 'error') final = fail(data, typeof data.status === 'number' ? data.status : 500);
+        else if (event !== 'ping') onEvent(event, data);
+      }
+    }
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') return { ok: false, status: 499, error: 'Stopped.' };
+    return { ok: false, status: 0, error: `The answer was cut off: ${(e as Error).message}` };
+  }
+  return final ?? { ok: false, status: 0, error: 'The answer was cut off before it finished.' };
+}
+
 /** Markdown-ish answer → safe HTML with code blocks that can be inserted. Pure. */
 export function renderAnswer(text: string): string {
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -102,6 +151,8 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   /** File changes from the last answer, waiting for review. */
   private pending: FileChange[] = [];
   private busy = false;
+  /** Cancels the answer being written (the Stop button). */
+  private abort?: AbortController;
 
   /** Repository index (local runtime), built on first use in a trusted workspace. */
   readonly index = new RepoIndex();
@@ -145,6 +196,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true, { useCode: m.useCode !== false });
       else if (m.type === 'mode' && typeof m.mode === 'string' && MODES.some((x) => x.id === m.mode)) { await this.context.globalState.update(MODE_KEY, m.mode); this.refreshStatus(); }
       else if (m.type === 'reviewChanges') await this.reviewChanges();
+      else if (m.type === 'stop') this.abort?.abort();
       else if (m.type === 'runTests') void vscode.commands.executeCommand('mnueron.studio.runTests');
       else if (m.type === 'insert' && typeof m.code === 'string') await insertAtCursor(m.code, this.editor());
       else if (m.type === 'apply' && typeof m.code === 'string') await this.apply(m.code);
@@ -328,10 +380,16 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     try {
       const model = this.context.globalState.get<string>(MODEL_KEY) || undefined;
       const repo = vscode.workspace.workspaceFolders?.[0]?.name;
-      const r = await api<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number }; notes?: { n: number; kind: string; source: string; date?: string; preview: string }[]; conversation_id?: string | null; mode?: { id: string; proposesChanges: boolean } | null }>('/api/studio/chat', {
-        method: 'POST',
-        body: JSON.stringify({ request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode', mode, ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) }),
-      });
+      this.abort = new AbortController();
+      const r = await apiStream<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number }; notes?: { n: number; kind: string; source: string; date?: string; preview: string }[]; conversation_id?: string | null; mode?: { id: string; proposesChanges: boolean } | null }>('/api/studio/chat',
+        { request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode', mode, ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) },
+        (event, data) => {
+          if (event === 'status' && data.stage === 'context') this.post({ type: 'progress', text: `Searched memory: ${data.notes} note${data.notes === 1 ? '' : 's'}…` });
+          else if (event === 'status' && data.stage === 'model') this.post({ type: 'progress', text: `Writing with ${data.model ?? 'the model'}…` });
+          else if (event === 'delta' && typeof data.text === 'string') this.post({ type: 'live', text: data.text });
+        },
+        this.abort.signal);
+      this.abort = undefined;
       if (!r.ok) {
         log(`chat failed: HTTP ${r.status} ${r.error}${r.detail ? ' | ' + r.detail : ''} | why: ${r.why ? (r.why.length ? r.why.join('; ') : '(empty list)') : '(not sent by server)'}`);
         void vscode.window.showErrorMessage(`Mnueron Studio: ${r.error}`, 'Show log').then((c) => c && out.show());
@@ -405,12 +463,12 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   const log = document.getElementById('log'), q = document.getElementById('q'), send = document.getElementById('send');
   const add = (cls, html) => { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.appendChild(d); log.scrollTop = log.scrollHeight; return d; };
   const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const go = () => { const t = q.value.trim(); if (!t || send.disabled) return; vscode.postMessage({ type: 'send', text: t, withSelection: document.getElementById('sel').checked, useCode: document.getElementById('code').checked }); q.value = ''; };
+  const go = () => { if (busy) { vscode.postMessage({ type: 'stop' }); return; } const t = q.value.trim(); if (!t) return; vscode.postMessage({ type: 'send', text: t, withSelection: document.getElementById('sel').checked, useCode: document.getElementById('code').checked }); q.value = ''; };
   const modeSel = document.getElementById('mode');
   modeSel.value = ${JSON.stringify(this.mode())};
   modeSel.onchange = () => vscode.postMessage({ type: 'mode', mode: modeSel.value });
   send.onclick = go;
-  q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } });
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!busy) go(); } });
   document.getElementById('new').onclick = () => vscode.postMessage({ type: 'new' });
   document.getElementById('model').onclick = () => vscode.postMessage({ type: 'model' });
   document.getElementById('tests').onclick = () => vscode.postMessage({ type: 'runTests' });
@@ -420,12 +478,13 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     const code = b.closest('.code').querySelector('code').textContent;
     vscode.postMessage({ type: b.dataset.act, code });
   });
-  let thinking = null;
+  let thinking = null, live = null, busy = false;
   window.addEventListener('message', (ev) => {
     const m = ev.data;
     if (m.type === 'status') document.getElementById('status').textContent = m.text;
     else if (m.type === 'user') add('u', esc(m.text) + (m.mode && m.mode !== 'chat' ? ' <span class="meta">[' + esc(m.mode) + ']</span>' : '') + (m.withSelection ? ' <span class="meta">(with selection)</span>' : '') + (m.files && m.files.length ? '<div class="meta">code: ' + m.files.map(esc).join(', ') + '</div>' : ''));
     else if (m.type === 'assistant') {
+      if (live) { live.remove(); live = null; }
       const d = add('a', m.html); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = m.meta; d.appendChild(meta);
       if (Array.isArray(m.notes) && m.notes.length) {
         const det = document.createElement('details'); det.className = 'meta';
@@ -440,7 +499,18 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       }
     }
     else if (m.type === 'error') add('err', esc(m.text) + (m.signIn ? ' <button data-act="signin">Sign in</button>' : ''));
-    else if (m.type === 'busy') { send.disabled = m.on; if (m.on) thinking = add('meta', 'Thinking…'); else if (thinking) { thinking.remove(); thinking = null; } }
+    else if (m.type === 'busy') {
+      busy = m.on;
+      send.textContent = m.on ? 'Stop' : 'Send';
+      if (m.on) thinking = add('meta', 'Searching memory…');
+      else { if (thinking) { thinking.remove(); thinking = null; } if (live) { live.remove(); live = null; } }
+    }
+    else if (m.type === 'progress') { if (thinking) thinking.textContent = m.text; }
+    else if (m.type === 'live') {
+      if (!live) { live = add('a', ''); live.style.whiteSpace = 'pre-wrap'; if (thinking) { thinking.remove(); thinking = null; } }
+      live.textContent += m.text;
+      log.scrollTop = log.scrollHeight;
+    }
     else if (m.type === 'clear') log.innerHTML = '';
     else if (m.type === 'changes') {
       const d = add('meta', '');

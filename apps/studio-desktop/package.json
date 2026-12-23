@@ -1,0 +1,73 @@
+{
+  "name": "mnueron-studio-desktop",
+  "productName": "Mnueron Studio",
+  "version": "0.1.0",
+  "description": "Mnueron Studio for Windows, macOS and Linux: your AI workspace with memory.",
+  "main": "dist/main.js",
+  "private": true,
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "author": "Mnueron",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node -e \"require('fs').copyFileSync('src/offline.html','dist/offline.html')\"",
+    "start": "npm run build && electron .",
+    "test": "npm run build && node --test test/nav.test.mjs",
+    "dist": "npm run build && electron-builder",
+    "dist:win": "npm run build && electron-builder --win",
+    "dist:mac": "npm run build && electron-builder --mac",
+    "dist:linux": "npm run build && electron-builder --linux"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.6.0"
+  },
+  "dependencies": {
+    "electron-updater": "^6.3.9"
+  },
+  "build": {
+    "appId": "com.mnueron.studio",
+    "productName": "Mnueron Studio",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    },
+    "mac": {
+      "target": [
+        "dmg"
+      ],
+      "icon": "build/icon.png",
+      "category": "public.app-category.productivity"
+    },
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "icon": "build/icon.png",
+      "category": "Office"
+    },
+    "protocols": [
+      {
+        "name": "Mnueron Studio",
+        "schemes": [
+          "mnueron-studio"
+        ]
+      }
+    ]
+  }
+}

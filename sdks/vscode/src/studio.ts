@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { getToken, onDidChangeToken } from './auth.js';
 import { lineStats, parseChanges, type FileChange } from './runtime/changes.js';
 import { gatherWorkspaceContext } from './runtime/context.js';
+import { isSvgBlock, svgDataUrl } from './runtime/visuals.js';
 import { RepoIndex } from './runtime/repo-index.js';
 import { DETECT_FILES, detectTestCommand, failureSummary, runTests } from './runtime/tests.js';
 
@@ -132,6 +133,12 @@ export function renderAnswer(text: string): string {
     } else if (i % 4 === 3) {
       const file = (parts[i - 1] || '').replace(/^["']|["']$/g, '');
       const lang = esc(file ? `${parts[i - 2] || ''} · ${file}` : parts[i - 2] || '');
+      // SVG: show the picture; the source is one click away.
+      const img = isSvgBlock(parts[i - 2] || '', parts[i], file) ? svgDataUrl(parts[i]) : null;
+      if (img) {
+        html += `<div class="code art"><div class="bar"><span>${lang || 'svg'} · image</span><button data-act="toggle">Code</button><button data-act="copy">Copy</button></div><img class="pv" alt="SVG image" src="${img}"><pre style="display:none"><code>${esc(parts[i])}</code></pre></div>`;
+        continue;
+      }
       html += `<div class="code"><div class="bar"><span>${lang}</span><button data-act="apply" title="Preview as a diff, then apply">Apply</button><button data-act="insert">Insert</button><button data-act="copy">Copy</button></div><pre><code>${esc(parts[i])}</code></pre></div>`;
     }
   }
@@ -425,7 +432,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   private html(): string {
     const nonce = randomUUID().replace(/-/g, '');
     return /* html */ `<!DOCTYPE html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
 <style>
   body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 0 8px; display: flex; flex-direction: column; height: 100vh; min-height: 220px; margin: 0; overflow-x: hidden; box-sizing: border-box; }
   * { box-sizing: border-box; }
@@ -436,7 +443,8 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   .err { color: var(--vscode-errorForeground); margin: 6px 0; }
   .code { border: 1px solid var(--vscode-panel-border); border-radius: 4px; margin: 6px 0; }
   .bar { display: flex; gap: 4px; align-items: center; padding: 2px 4px; font-size: 11px; background: var(--vscode-editorWidget-background); }
-  .bar span { flex: 1; opacity: .7; } pre { margin: 0; padding: 6px; overflow-x: auto; }
+  .bar span { flex: 1; opacity: .7; }
+  .art img.pv { display: block; max-width: 100%; max-height: 360px; margin: 6px auto; background: #fff; border-radius: 3px; } pre { margin: 0; padding: 6px; overflow-x: auto; }
   button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: 0; border-radius: 3px; padding: 2px 8px; cursor: pointer; }
   button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
   #composer { border-top: 1px solid var(--vscode-panel-border); padding: 6px 0 8px; flex-shrink: 0; }
@@ -474,6 +482,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   document.getElementById('tests').onclick = () => vscode.postMessage({ type: 'runTests' });
   log.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-act]'); if (!b) return;
+    if (b.dataset.act === 'toggle') { const box = b.closest('.code'); const pre = box.querySelector('pre'), img = box.querySelector('img'); const showCode = pre.style.display === 'none'; pre.style.display = showCode ? '' : 'none'; img.style.display = showCode ? 'none' : ''; b.textContent = showCode ? 'Image' : 'Code'; return; }
     if (b.dataset.act === 'signin') { vscode.postMessage({ type: 'signin' }); return; }
     const code = b.closest('.code').querySelector('code').textContent;
     vscode.postMessage({ type: b.dataset.act, code });

@@ -36,6 +36,15 @@ export const MODES = [
 export type ModeId = (typeof MODES)[number]['id'];
 const MODE_KEY = 'mnueron.studio.mode';
 
+/** A screenshot or image from the panel (already resized there), base64 without the data: prefix. */
+export interface PanelImage { mime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string }
+const IMAGE_MIMES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+/** Images from the webview, checked before they leave the extension. Pure. */
+export function cleanImages(raw: unknown): PanelImage[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((i): i is PanelImage => !!i && typeof i === 'object' && IMAGE_MIMES.includes((i as PanelImage).mime) && typeof (i as PanelImage).data === 'string' && /^[A-Za-z0-9+/]+={0,2}$/.test((i as PanelImage).data)).slice(0, 4);
+}
+
 type Msg = { role: 'user' | 'assistant'; content: string };
 const MODEL_KEY = 'mnueron.studio.model';
 const MAX_HISTORY = 20;
@@ -200,7 +209,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     webview.html = this.html();
     webview.onDidReceiveMessage(async (m) => {
       if (m.type === 'send') log('message received from panel');
-      if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true, { useCode: m.useCode !== false });
+      if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true, { useCode: m.useCode !== false, images: cleanImages(m.images) });
       else if (m.type === 'mode' && typeof m.mode === 'string' && MODES.some((x) => x.id === m.mode)) { await this.context.globalState.update(MODE_KEY, m.mode); this.refreshStatus(); }
       else if (m.type === 'reviewChanges') await this.reviewChanges();
       else if (m.type === 'stop') this.abort?.abort();
@@ -341,7 +350,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     return (MODES.find((x) => x.id === m)?.id ?? 'chat') as ModeId;
   }
 
-  async send(text: string, withSelection: boolean, opts: { useCode?: boolean; mode?: ModeId } = {}): Promise<void> {
+  async send(text: string, withSelection: boolean, opts: { useCode?: boolean; mode?: ModeId; images?: PanelImage[] } = {}): Promise<void> {
     if (this.busy || !text.trim()) return;
     if (cfg().mode !== 'hosted') { const m = "Studio needs hosted mode. Set 'mnueron.mode' to hosted in Settings."; this.post({ type: 'error', text: m }); void vscode.window.showWarningMessage(`Mnueron: ${m}`); return; }
     let content = text.trim();
@@ -379,7 +388,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     this.history.push({ role: 'user', content });
     this.history = this.history.slice(-MAX_HISTORY);
     this.busy = true;
-    this.post({ type: 'user', text: text.trim(), withSelection: task === 'code', files: codeFiles, mode });
+    this.post({ type: 'user', text: text.trim(), withSelection: task === 'code', files: codeFiles, mode, images: opts.images?.length ?? 0 });
     this.post({ type: 'busy', on: true });
     log(`sending (${task}) to ${cfg().hostedUrl}/api/studio/chat`);
     let done!: () => void;
@@ -389,7 +398,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       const repo = vscode.workspace.workspaceFolders?.[0]?.name;
       this.abort = new AbortController();
       const r = await apiStream<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number }; notes?: { n: number; kind: string; source: string; date?: string; preview: string }[]; conversation_id?: string | null; mode?: { id: string; proposesChanges: boolean } | null }>('/api/studio/chat',
-        { request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode', mode, ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) },
+        { request_id: randomUUID(), messages: this.history.map((h, i) => (i === this.history.length - 1 && opts.images?.length ? { ...h, images: opts.images } : h)), task, model, repository: repo, client: 'vscode', mode, ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) },
         (event, data) => {
           if (event === 'status' && data.stage === 'context') this.post({ type: 'progress', text: `Searched memory: ${data.notes} note${data.notes === 1 ? '' : 's'}…` });
           else if (event === 'status' && data.stage === 'model') this.post({ type: 'progress', text: `Writing with ${data.model ?? 'the model'}…` });
@@ -455,11 +464,14 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
 <div id="status"></div>
 <div id="log" aria-live="polite"></div>
 <div id="composer">
+  <div id="thumbs" style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:4px"></div>
   <textarea id="q" placeholder="Ask Studio. Enter to send, Shift+Enter for a new line." aria-label="Message"></textarea>
   <div class="row">
     <select id="mode" title="Studio mode" aria-label="Mode">${MODES.map((m) => `<option value="${m.id}">${m.label}</option>`).join('')}</select>
     <label title="Send relevant code from this workspace (secrets are filtered)"><input type="checkbox" id="code" checked> Workspace code</label>
     <label class="grow"><input type="checkbox" id="sel"> Include selection</label>
+    <button id="attach" title="Attach screenshots or images (or paste with Ctrl+V, or drag them here)">Attach</button>
+    <input type="file" id="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none">
     <button id="tests" title="Run this project's tests; failures can go to Debug">Run tests</button>
     <button id="model" title="Choose model">Model</button>
     <button id="new" title="Start a new chat">New</button>
@@ -471,7 +483,42 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   const log = document.getElementById('log'), q = document.getElementById('q'), send = document.getElementById('send');
   const add = (cls, html) => { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.appendChild(d); log.scrollTop = log.scrollHeight; return d; };
   const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const go = () => { if (busy) { vscode.postMessage({ type: 'stop' }); return; } const t = q.value.trim(); if (!t) return; vscode.postMessage({ type: 'send', text: t, withSelection: document.getElementById('sel').checked, useCode: document.getElementById('code').checked }); q.value = ''; };
+  const go = () => { if (busy) { vscode.postMessage({ type: 'stop' }); return; } const t = q.value.trim(); if (!t) return; vscode.postMessage({ type: 'send', text: t, withSelection: document.getElementById('sel').checked, useCode: document.getElementById('code').checked, images: pending.map((p) => ({ mime: p.mime, data: p.data })) }); q.value = ''; pending = []; drawThumbs(); };
+  // Screenshots: paste, drag or Attach. Resized here (longest side 1600 px) so requests stay small.
+  let pending = [];
+  const thumbs = document.getElementById('thumbs');
+  const drawThumbs = () => {
+    thumbs.innerHTML = '';
+    pending.forEach((p, i) => {
+      const w = document.createElement('div'); w.style.position = 'relative';
+      const im = document.createElement('img'); im.src = 'data:' + p.mime + ';base64,' + p.data; im.style.height = '48px'; im.style.borderRadius = '3px'; im.alt = 'attached image';
+      const x = document.createElement('button'); x.textContent = '×'; x.title = 'Remove'; x.style.position = 'absolute'; x.style.top = '-4px'; x.style.right = '-4px'; x.style.padding = '0 4px';
+      x.onclick = () => { pending.splice(i, 1); drawThumbs(); };
+      w.appendChild(im); w.appendChild(x); thumbs.appendChild(w);
+    });
+  };
+  const addFile = (file) => {
+    if (!file || !/^image\/(png|jpeg|webp|gif)$/.test(file.type) || pending.length >= 4) return;
+    const r = new FileReader();
+    r.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+        const c = document.createElement('canvas'); c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        const url = c.toDataURL('image/jpeg', 0.85);
+        pending.push({ mime: 'image/jpeg', data: url.slice(url.indexOf(',') + 1) });
+        drawThumbs();
+      };
+      img.src = r.result;
+    };
+    r.readAsDataURL(file);
+  };
+  document.getElementById('attach').onclick = () => document.getElementById('file').click();
+  document.getElementById('file').onchange = (e) => { for (const f of e.target.files) addFile(f); e.target.value = ''; };
+  q.addEventListener('paste', (e) => { for (const it of e.clipboardData.items) if (it.kind === 'file') { addFile(it.getAsFile()); e.preventDefault(); } });
+  document.body.addEventListener('dragover', (e) => e.preventDefault());
+  document.body.addEventListener('drop', (e) => { e.preventDefault(); for (const f of e.dataTransfer.files) addFile(f); });
   const modeSel = document.getElementById('mode');
   modeSel.value = ${JSON.stringify(this.mode())};
   modeSel.onchange = () => vscode.postMessage({ type: 'mode', mode: modeSel.value });
@@ -491,7 +538,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   window.addEventListener('message', (ev) => {
     const m = ev.data;
     if (m.type === 'status') document.getElementById('status').textContent = m.text;
-    else if (m.type === 'user') add('u', esc(m.text) + (m.mode && m.mode !== 'chat' ? ' <span class="meta">[' + esc(m.mode) + ']</span>' : '') + (m.withSelection ? ' <span class="meta">(with selection)</span>' : '') + (m.files && m.files.length ? '<div class="meta">code: ' + m.files.map(esc).join(', ') + '</div>' : ''));
+    else if (m.type === 'user') add('u', esc(m.text) + (m.mode && m.mode !== 'chat' ? ' <span class="meta">[' + esc(m.mode) + ']</span>' : '') + (m.withSelection ? ' <span class="meta">(with selection)</span>' : '') + (m.images ? ' <span class="meta">(' + m.images + ' image' + (m.images === 1 ? '' : 's') + ')</span>' : '') + (m.files && m.files.length ? '<div class="meta">code: ' + m.files.map(esc).join(', ') + '</div>' : ''));
     else if (m.type === 'assistant') {
       if (live) { live.remove(); live = null; }
       const d = add('a', m.html); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = m.meta; d.appendChild(meta);

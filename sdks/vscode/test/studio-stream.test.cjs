@@ -45,6 +45,17 @@ server.listen(0, async () => {
   assert.equal(posted.filter((m) => m.type === 'live').map((m) => m.text).join(''), 'Deploy with **npm run deploy**.', 'live text, including a frame split across writes');
   const a = posted.find((m) => m.type === 'assistant'); assert.match(a.html, /<strong>npm run deploy<\/strong>/); assert.match(a.meta, /on your OpenAI account/);
   assert.ok(posted.indexOf(a) > posted.findIndex((m) => m.type === 'live'), 'final answer after the live text');
+  // Screenshots: sent with the newest message only; bad items filtered.
+  const { cleanImages } = require(dist + '/studio.js');
+  assert.deepEqual(cleanImages([{ mime: 'image/png', data: 'iVBORw0KGgo=' }, { mime: 'image/svg+xml', data: 'x' }, { mime: 'image/png', data: 'bad data!' }, null]).length, 1);
+  posted.length = 0;
+  await p.send('what is wrong in this screenshot?', false, { images: [{ mime: 'image/png', data: 'iVBORw0KGgo=' }] });
+  assert.equal(lastBody.messages.at(-1).images.length, 1);
+  assert.ok(lastBody.messages.slice(0, -1).every((m) => !m.images), 'earlier messages carry no images');
+  assert.ok(posted.some((m) => m.type === 'user' && m.images === 1));
+  await p.send('and now?', false);
+  assert.ok(lastBody.messages.every((m) => !m.images), 'images are not resent');
+
   // Error event: shown, history rolled back.
   mode = 'error'; posted.length = 0;
   await p.send('again', false);

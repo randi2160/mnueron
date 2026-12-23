@@ -39,6 +39,14 @@ Chat inside VS Code that uses your Mnueron memory as context. It runs on the sam
 - **Model picker** in the status bar (`Studio: Auto`): Auto, or a specific model available to your workspace.
 - **`mnueron: Studio usage`**: this period's spend and allowance, with a link to the full report.
 
+**Developer mode**
+- **Open Studio** as a full editor tab beside your code: `Ctrl+Alt+M` (`Cmd+Alt+M` on Mac), or the ✨ button on any file.
+- **Right-click → Mnueron Studio:** Ask Studio… (`Ctrl+Alt+K`), Explain, Fix, Write tests.
+- **Apply** on a code block shows Studio's change as a side-by-side diff first; your file changes only when you click Apply.
+- **Notes used** under each answer: the memories Studio relied on, numbered as the answer cites them.
+- **Saved chats:** your Studio chats are saved and shared with the web app. `mnueron: Open saved Studio chat` reopens one, including chats started on mnueron.com.
+- **mnueron: Show Studio log** shows each request and the reason for any failure.
+
 Studio needs **hosted mode** (`mnueron.mode` = `hosted`), **`mnueron: Sign in`** with your API token, and Studio enabled on your workspace (see Mnueron → Studio on the web). Your token is stored in VS Code's secure storage and never sent to the chat panel itself.
 
 ## Setup

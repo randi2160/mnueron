@@ -71,6 +71,8 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   /** Where the code sent with the last question came from: "Apply" targets it. */
   private target?: { uri: vscode.Uri; range: vscode.Range; file: string };
   private history: Msg[] = [];
+  /** The saved chat this panel is continuing (migration 100); null = a new chat. */
+  private conversationId: string | null = null;
   private busy = false;
 
   constructor(private readonly context: vscode.ExtensionContext) {
@@ -116,6 +118,26 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     }, undefined, this.context.subscriptions);
   }
 
+  /** Load a saved chat into the panel and continue it. */
+  async loadConversation(id: string): Promise<void> {
+    const r = await api<{ conversation: { id: string; title: string }; messages: { role: 'user' | 'assistant'; content: string; model?: string; costMicros?: number; billing?: string; notes?: unknown[] }[] }>(`/api/studio/conversations/${encodeURIComponent(id)}`);
+    if (!r.ok) { void vscode.window.showErrorMessage(`mnueron: ${r.error}`); return; }
+    this.history = r.data.messages.map((m) => ({ role: m.role, content: m.content })).slice(-MAX_HISTORY);
+    this.conversationId = r.data.conversation.id;
+    this.target = undefined;
+    this.openPanel();
+    this.post({ type: 'clear' });
+    this.post({ type: 'status', text: `${this.statusText()} · ${r.data.conversation.title}` });
+    for (const m of r.data.messages) {
+      if (m.role === 'user') this.post({ type: 'user', text: m.content.split('\n\nSelected code from')[0], withSelection: m.content.includes('\n\nSelected code from') });
+      else {
+        const cost = typeof m.costMicros === 'number' ? ` · $${(m.costMicros / 1e6).toFixed(4)}` : '';
+        this.post({ type: 'assistant', html: renderAnswer(m.content), meta: `${m.model ?? ''}${cost}${m.billing === 'byok' ? ' on your OpenAI account' : ''}`, notes: Array.isArray(m.notes) ? m.notes.slice(0, 20) : [] });
+      }
+    }
+    log(`opened saved chat ${r.data.conversation.id}`);
+  }
+
   /** Show Studio's code as a diff against the target (or cursor), then apply only on the user's yes. */
   async apply(code: string): Promise<void> {
     const t = this.target;
@@ -152,6 +174,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
 
   reset(): void {
     this.history = [];
+    this.conversationId = null;
     this.post({ type: 'clear' });
   }
 
@@ -190,9 +213,9 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     try {
       const model = this.context.globalState.get<string>(MODEL_KEY) || undefined;
       const repo = vscode.workspace.workspaceFolders?.[0]?.name;
-      const r = await api<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number } }>('/api/studio/chat', {
+      const r = await api<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number }; notes?: { n: number; kind: string; source: string; date?: string; preview: string }[]; conversation_id?: string | null }>('/api/studio/chat', {
         method: 'POST',
-        body: JSON.stringify({ request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode' }),
+        body: JSON.stringify({ request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode', ...(this.conversationId ? { conversation_id: this.conversationId } : {}) }),
       });
       if (!r.ok) {
         log(`chat failed: HTTP ${r.status} ${r.error}${r.detail ? ' | ' + r.detail : ''} | why: ${r.why ? (r.why.length ? r.why.join('; ') : '(empty list)') : '(not sent by server)'}`);
@@ -202,10 +225,11 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
         return;
       }
       log(`answer from ${r.data.model.provider}/${r.data.model.modelId}, ${r.data.context.used} notes, ${r.data.costMicros} micros`);
+      if (r.data.conversation_id) this.conversationId = r.data.conversation_id;
       this.history.push({ role: 'assistant', content: r.data.text });
       const cost = r.data.costMicros / 1e6;
       const meta = `${r.data.model.provider}/${r.data.model.modelId} · $${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}${r.data.billing === 'byok' ? ' on your OpenAI account' : ''} · ${r.data.context.used} notes`;
-      this.post({ type: 'assistant', html: renderAnswer(r.data.text), meta });
+      this.post({ type: 'assistant', html: renderAnswer(r.data.text), meta, notes: (r.data.notes ?? []).slice(0, 20) });
     } catch (e) {
       log(`chat error: ${(e as Error).message}`);
       this.history.pop();
@@ -272,7 +296,20 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     const m = ev.data;
     if (m.type === 'status') document.getElementById('status').textContent = m.text;
     else if (m.type === 'user') add('u', esc(m.text) + (m.withSelection ? ' <span class="meta">(with selection)</span>' : ''));
-    else if (m.type === 'assistant') { const d = add('a', m.html); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = m.meta; d.appendChild(meta); }
+    else if (m.type === 'assistant') {
+      const d = add('a', m.html); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = m.meta; d.appendChild(meta);
+      if (Array.isArray(m.notes) && m.notes.length) {
+        const det = document.createElement('details'); det.className = 'meta';
+        const sum = document.createElement('summary'); sum.textContent = 'Notes used (' + m.notes.length + ')'; det.appendChild(sum);
+        for (const n of m.notes) {
+          const row = document.createElement('div'); row.style.margin = '4px 0';
+          const head = document.createElement('div'); head.textContent = '[' + n.n + '] ' + n.kind + (n.date ? ' · ' + n.date : '') + ' · ' + n.source;
+          const pv = document.createElement('div'); pv.style.opacity = '.8'; pv.textContent = n.preview;
+          row.appendChild(head); row.appendChild(pv); det.appendChild(row);
+        }
+        d.appendChild(det);
+      }
+    }
     else if (m.type === 'error') add('err', esc(m.text) + (m.signIn ? ' <button data-act="signin">Sign in</button>' : ''));
     else if (m.type === 'busy') { send.disabled = m.on; if (m.on) thinking = add('meta', 'Thinking…'); else if (thinking) { thinking.remove(); thinking = null; } }
     else if (m.type === 'clear') log.innerHTML = '';
@@ -345,6 +382,17 @@ export function registerStudio(context: vscode.ExtensionContext): StudioViewProv
     }),
     vscode.commands.registerCommand('mnueron.studio.newChat', () => provider.reset()),
     vscode.commands.registerCommand('mnueron.studio.showLog', () => out.show()),
+    vscode.commands.registerCommand('mnueron.studio.openChat', async () => {
+      const r = await api<{ available: boolean; conversations: { id: string; title: string; client: string; updatedAt: string; messageCount: number }[] }>('/api/studio/conversations?limit=50');
+      if (!r.ok) { void vscode.window.showErrorMessage(`mnueron: ${r.error}`); return; }
+      if (!r.data.available) { void vscode.window.showInformationMessage("mnueron: saved Studio chats aren't switched on yet on your server (migration 100)."); return; }
+      if (r.data.conversations.length === 0) { void vscode.window.showInformationMessage('mnueron: no saved Studio chats yet.'); return; }
+      const pick = await vscode.window.showQuickPick(r.data.conversations.map((c) => ({
+        label: c.title, description: `${c.client === 'vscode' ? 'VS Code' : c.client === 'web' ? 'web' : c.client} · ${c.messageCount} messages`,
+        detail: new Date(c.updatedAt).toLocaleString(), id: c.id,
+      })), { placeHolder: 'Open a saved Studio chat', matchOnDescription: true });
+      if (pick) await provider.loadConversation(pick.id);
+    }),
     vscode.commands.registerCommand('mnueron.studio.usage', async () => {
       const r = await api<{ period: { end: string }; totals: { spentMicros: number; budgetMicros: number; usedPct: number; byokRequests?: number; byokCostMicros?: number } }>('/api/studio/usage');
       if (!r.ok) { void vscode.window.showErrorMessage(`mnueron: ${r.error}`); return; }

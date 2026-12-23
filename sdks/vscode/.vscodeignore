@@ -29,3 +29,6 @@ Thumbs.db
 # Test results / benchmark output
 results-*
 *.txt.bak
+
+# Tests
+test/**

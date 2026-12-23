@@ -105,6 +105,11 @@
         "command": "mnueron.studio.tests",
         "title": "Write tests with Studio",
         "category": "mnueron"
+      },
+      {
+        "command": "mnueron.studio.openChat",
+        "title": "mnueron: Open saved Studio chat",
+        "icon": "$(history)"
       }
     ],
     "keybindings": [
@@ -163,6 +168,11 @@
           "command": "mnueron.studio.open",
           "when": "view == mnueron.studio",
           "group": "navigation@0"
+        },
+        {
+          "command": "mnueron.studio.openChat",
+          "when": "view == mnueron.studio",
+          "group": "navigation@1"
         }
       ],
       "mnueron.studio.menu": [
@@ -188,6 +198,10 @@
         {
           "command": "mnueron.studio.open",
           "group": "2@1"
+        },
+        {
+          "command": "mnueron.studio.openChat",
+          "group": "2@2"
         }
       ],
       "editor/title": [
@@ -285,7 +299,8 @@
     "build": "tsc -p tsconfig.json",
     "watch": "tsc -p tsconfig.json --watch",
     "vscode:prepublish": "npm run build",
-    "package": "vsce package"
+    "package": "vsce package",
+    "test:studio": "node test/studio-panel.test.cjs ./dist && node test/studio-devmode.test.cjs ./dist && node test/studio-conversations.test.cjs ./dist"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

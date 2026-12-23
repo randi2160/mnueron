@@ -18,6 +18,7 @@
  *   - On shutdown we call `deactivatePlugins(registry)` so plugins can flush
  *     state, close connections, etc.
  */
+import { MEMORY_GUIDANCE } from './hooks/claude-code.js';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -74,9 +75,11 @@ async function main() {
     );
   }
 
+  // Instructions every MCP client may add to the model's guidance, so
+  // agents use memory without being told each session.
   const server = new Server(
     { name: 'mnueron', version: '0.1.0' },
-    { capabilities: { tools: {} } },
+    { capabilities: { tools: {} }, instructions: MEMORY_GUIDANCE },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({

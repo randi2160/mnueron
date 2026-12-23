@@ -7,6 +7,7 @@
  *   mnueron search <query>        — quick search from terminal
  *   mnueron namespaces            — list namespaces
  */
+import { runHook, installClaudeHooks, claudeHooksStatus } from './hooks/run.js';
 import { readFile, stat, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -50,6 +51,8 @@ async function main() {
     case 'runbook':      return cmdRunbook(rest);        // Terminal Copilot — capture/list/show
     case 'watch':        return cmdWatch(rest);
     case 'audit':        return cmdAudit(rest);
+    case 'hook':         return cmdHook(rest);       // run by Claude Code hooks (always-on memory)
+    case 'hooks':        return cmdHooks(rest);      // install / uninstall / status of those hooks
     case 'help':
     case '--help':
     case '-h':
@@ -115,6 +118,11 @@ Commands:
        add <name>                   Alias for enable; also reminds about npm install.
        remove <name>                Alias for disable.
   mnueron primer                  Output a markdown primer for CLAUDE.md / .cursorrules.
+  mnueron hooks install|uninstall|status [--project] [--dry-run]
+                                  Always-on memory for Claude Code: recall at session start
+                                  and per prompt, save a session summary before compaction
+                                  and at the end. Installed by \`mnueron setup\` (skip: --no-hooks).
+                                  Turn off: MNUERON_HOOKS=0 (or MNUERON_HOOK_RECALL / _PROMPT / _SAVE=0).
        [--ns <name>]                Only summarize one namespace (default: all).
        [--recent <n>]               Sample n most-recent memory titles (default: 12).
        [--out <file>]               Write to file instead of stdout.
@@ -178,6 +186,7 @@ async function cmdSetup(args: string[]) {
   let hostedUrl: string | undefined;
   let hostedToken: string | undefined;
   let forceLocal = false;
+  let noHooks = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === '--only' && args[i + 1]) {
@@ -198,6 +207,8 @@ async function cmdSetup(args: string[]) {
       opts.uninstall = true;
     } else if (a === '--yes' || a === '-y') {
       opts.yes = true;
+    } else if (a === '--no-hooks') {
+      noHooks = true;
     }
   }
 
@@ -230,6 +241,19 @@ async function cmdSetup(args: string[]) {
 
   const reports = await runSetup(opts);
   console.log(formatReport(reports));
+
+  // Always-on memory for Claude Code: hooks recall at session start / per
+  // prompt and save session summaries. Only when Claude Code is configured.
+  const claudeCode = reports.find((r) => /claude code/i.test(r.tool));
+  if (claudeCode && !noHooks && (opts.uninstall || ['configured', 'updated', 'unchanged'].includes(claudeCode.status))) {
+    try {
+      const h = installClaudeHooks({ uninstall: opts.uninstall, dryRun: opts.dryRun });
+      console.log(`  ${opts.uninstall ? 'Removed' : 'Installed'} always-on memory hooks for Claude Code${h.changed ? '' : ' (no change)'}: ${h.path}`);
+      if (!opts.uninstall) console.log('  Turn them off any time: mnueron hooks uninstall, or set MNUERON_HOOKS=0.');
+    } catch (e) {
+      console.log(`  Couldn't update Claude Code hooks: ${(e as Error).message}. Run: mnueron hooks install`);
+    }
+  }
 
   const ok = reports.some(r =>
     r.status === 'configured' ||
@@ -2254,3 +2278,31 @@ main().catch((e) => {
   console.error(e?.stack ?? e);
   process.exit(1);
 });
+
+
+// ─── Always-on memory hooks (Claude Code) ─────────────────────────────
+async function cmdHook(args: string[]) {
+  const [sub, ...rest] = args.filter((a) => a !== '--source=mnueron-hook');
+  if (!sub) { console.error('Usage: mnueron hook <session-start|prompt|pre-compact|session-end>'); process.exit(1); }
+  await runHook(sub, rest);
+}
+
+async function cmdHooks(args: string[]) {
+  const action = args[0] ?? 'status';
+  const scope = args.includes('--project') ? 'project' : 'user';
+  const dryRun = args.includes('--dry-run');
+  if (action === 'status') {
+    const s = claudeHooksStatus(scope);
+    console.log(`Claude Code settings: ${s.path}`);
+    for (const [event, on] of Object.entries(s.status)) console.log(`  ${on ? '✓' : '✗'} ${event}`);
+    const env = s.settings;
+    if (!env.enabled) console.log('  (disabled by MNUERON_HOOKS=0)');
+    else if (!env.sessionStart || !env.promptRecall || !env.save) console.log(`  env: session-start ${env.sessionStart ? 'on' : 'off'}, prompt recall ${env.promptRecall ? 'on' : 'off'}, save ${env.save ? 'on' : 'off'}`);
+    return;
+  }
+  if (action !== 'install' && action !== 'uninstall') { console.error('Usage: mnueron hooks install|uninstall|status [--project] [--dry-run]'); process.exit(1); }
+  const r = installClaudeHooks({ scope, uninstall: action === 'uninstall', dryRun });
+  console.log(`${dryRun ? '[dry run] ' : ''}${action === 'install' ? 'Installed' : 'Removed'} Mnueron memory hooks${r.changed ? '' : ' (already up to date)'}: ${r.path}`);
+  if (r.changed && !dryRun) console.log(`Backup of the previous file: ${r.path}.mnueron-backup`);
+  if (action === 'install') console.log('Restart Claude Code to load them. Turn off any time with: mnueron hooks uninstall');
+}

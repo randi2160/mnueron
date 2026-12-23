@@ -180,6 +180,29 @@ Six new tools available to any MCP-compatible AI:
 | `memory_namespaces` | List namespaces and their counts. |
 | `memory_import_chat` | Bulk-import a Claude/ChatGPT export file. |
 
+## Always-on memory in Claude Code
+
+`mnueron setup` also installs Claude Code hooks, so memory works without the AI having to remember to use it:
+
+| When | What Mnueron does |
+|---|---|
+| A session starts (or resumes, clears, compacts) | Recalls the project's plan, decisions and latest session summaries and gives them to Claude before your first message |
+| You send a prompt | Adds up to 3 memories that clearly match the prompt (never the same one twice in a session; greetings and slash commands are skipped) |
+| Before compaction, and when the session ends | Saves a short summary: what you asked, files changed, commands run, the last reply. Secrets are redacted; tool output is never saved. Trivial sessions aren't saved |
+
+Recalled notes are marked as reference data, not instructions, and stay within Claude Code's limits (about 7,000 characters at session start, 3,500 per prompt). The session-end save runs in the background, so closing Claude Code is never slowed down.
+
+```bash
+mnueron hooks status                 # what's installed
+mnueron hooks install [--project]    # user-wide (default) or this project's .claude/settings.json
+mnueron hooks uninstall              # removes only Mnueron's entries; your other hooks are kept
+mnueron setup --no-hooks             # set up the MCP server without hooks
+```
+
+Turn parts off without uninstalling: `MNUERON_HOOKS=0` (all), `MNUERON_HOOK_RECALL=0` (session start), `MNUERON_HOOK_PROMPT=0` (per prompt), `MNUERON_HOOK_SAVE=0` (summaries).
+
+Other MCP tools (Cursor, Windsurf, Cline, Claude Desktop) get the same guidance through the MCP server's instructions: recall before starting, save at milestones, never save secrets.
+
 ## Import your existing chat history
 
 Bring months of Claude or ChatGPT conversations into your memory in one shot:

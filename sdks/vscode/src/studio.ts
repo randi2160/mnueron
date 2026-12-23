@@ -29,7 +29,7 @@ function cfg() {
   return { mode: c.get<'local' | 'hosted'>('mode', 'local'), hostedUrl: c.get<string>('hostedUrl', 'https://www.mnueron.com').replace(/\/$/, '') };
 }
 
-async function api<T>(path: string, init: RequestInit = {}): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string; why?: string[] }> {
+async function api<T>(path: string, init: RequestInit = {}): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string; why?: string[]; detail?: string }> {
   const token = getToken();
   if (!token) return { ok: false, status: 401, error: "Run 'mnueron: Sign in' first." };
   const { hostedUrl } = cfg();
@@ -40,7 +40,10 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<{ ok: true;
     return { ok: false, status: 0, error: `Couldn't reach ${hostedUrl}: ${(e as Error).message}` };
   }
   const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!r.ok) return { ok: false, status: r.status, error: typeof j.error === 'string' ? j.error : `HTTP ${r.status}`, why: Array.isArray(j.why) ? (j.why as string[]) : undefined };
+  if (!r.ok) {
+    const extra = [j.reason && `reason=${j.reason}`, j.mode && `mode=${j.mode}`, j.request_id && `request=${j.request_id}`, r.headers.get('x-vercel-id') && `vercel=${r.headers.get('x-vercel-id')}`].filter(Boolean).join(' ');
+    return { ok: false, status: r.status, error: typeof j.error === 'string' ? j.error : `HTTP ${r.status}`, why: Array.isArray(j.why) ? (j.why as string[]) : undefined, detail: extra || undefined };
+  }
   return { ok: true, data: j as T };
 }
 
@@ -192,7 +195,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
         body: JSON.stringify({ request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode' }),
       });
       if (!r.ok) {
-        log(`chat failed: HTTP ${r.status} ${r.error}${r.why?.length ? ' | why: ' + r.why.join('; ') : ''}`);
+        log(`chat failed: HTTP ${r.status} ${r.error}${r.detail ? ' | ' + r.detail : ''} | why: ${r.why ? (r.why.length ? r.why.join('; ') : '(empty list)') : '(not sent by server)'}`);
         void vscode.window.showErrorMessage(`Mnueron Studio: ${r.error}`, 'Show log').then((c) => c && out.show());
         this.history.pop();
         this.post({ type: 'error', text: r.error + (r.why?.length ? ` Why: ${r.why.join('; ')}.` : ''), signIn: r.status === 401 });

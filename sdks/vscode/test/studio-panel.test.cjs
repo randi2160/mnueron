@@ -37,7 +37,7 @@ server.listen(0, async () => {
   const dist = require('path').resolve(process.argv[2] || './dist');
   const auth = require(dist + '/auth.js');
   const store = new Map([['mnueron.apiToken', 'mnu_test']]);
-  const ctx = { subscriptions: [], globalState: { get: (k) => globalState.get(k), update: async (k, v) => globalState.set(k, v) }, secrets: { get: async (k) => store.get(k), store: async (k, v) => store.set(k, v), delete: async (k) => store.delete(k), onDidChange: () => ({ dispose(){} }) } };
+  const ctx = { extensionUri: '/ext', subscriptions: [], globalState: { get: (k) => globalState.get(k), update: async (k, v) => globalState.set(k, v) }, secrets: { get: async (k) => store.get(k), store: async (k, v) => store.set(k, v), delete: async (k) => store.delete(k), onDidChange: () => ({ dispose(){} }) } };
   vscode.workspace.getConfiguration = ((orig) => () => ({ get: (k, d) => ({ mode: 'hosted', hostedUrl: process.env.BASE })[k] ?? d, inspect: () => ({}), update: async () => {} }))();
   await auth.initAuth(ctx);
   const { registerStudio, renderAnswer } = require(dist + '/studio.js');

@@ -26,7 +26,13 @@ const log = (m: string) => out.appendLine(`${new Date().toISOString()}  ${m}`);
 
 function cfg() {
   const c = vscode.workspace.getConfiguration('mnueron');
-  return { mode: c.get<'local' | 'hosted'>('mode', 'local'), hostedUrl: c.get<string>('hostedUrl', 'https://www.mnueron.com').replace(/\/$/, '') };
+  const ns = (c.get<string>('activeNamespace', 'default') ?? '').trim();
+  return {
+    mode: c.get<'local' | 'hosted'>('mode', 'local'),
+    hostedUrl: c.get<string>('hostedUrl', 'https://www.mnueron.com').replace(/\/$/, ''),
+    /** Studio's project = the extension's active namespace; "default" means all projects. */
+    project: ns && ns !== 'default' ? ns : null,
+  };
 }
 
 async function api<T>(path: string, init: RequestInit = {}): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string; why?: string[]; detail?: string }> {
@@ -96,6 +102,8 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   openPanel(): void {
     if (this.panel) { this.panel.reveal(vscode.ViewColumn.Beside, true); return; }
     this.panel = vscode.window.createWebviewPanel('mnueron.studioPanel', 'Mnueron Studio', { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, { enableScripts: true, retainContextWhenHidden: true });
+    // The full-colour Mnueron logo on the Studio tab.
+    this.panel.iconPath = vscode.Uri.joinPath(this.context.extensionUri, 'media', 'icon.png');
     this.attach(this.panel.webview);
     this.panel.onDidDispose(() => { this.panel = undefined; }, undefined, this.context.subscriptions);
     const wv = this.panel.webview;
@@ -181,7 +189,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   private statusText(): string {
     if (cfg().mode !== 'hosted') return "Studio works in hosted mode: set 'mnueron.mode' to hosted.";
     if (!getToken()) return 'Sign in to use Studio.';
-    return `Model: ${this.context.globalState.get<string>(MODEL_KEY) || 'Auto'}`;
+    return `Model: ${this.context.globalState.get<string>(MODEL_KEY) || 'Auto'} · Project: ${cfg().project ?? 'all'}`;
   }
 
   private post(m: unknown): void {
@@ -215,7 +223,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       const repo = vscode.workspace.workspaceFolders?.[0]?.name;
       const r = await api<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number }; notes?: { n: number; kind: string; source: string; date?: string; preview: string }[]; conversation_id?: string | null }>('/api/studio/chat', {
         method: 'POST',
-        body: JSON.stringify({ request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode', ...(this.conversationId ? { conversation_id: this.conversationId } : {}) }),
+        body: JSON.stringify({ request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode', ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) }),
       });
       if (!r.ok) {
         log(`chat failed: HTTP ${r.status} ${r.error}${r.detail ? ' | ' + r.detail : ''} | why: ${r.why ? (r.why.length ? r.why.join('; ') : '(empty list)') : '(not sent by server)'}`);
@@ -363,7 +371,12 @@ export function registerStudio(context: vscode.ExtensionContext): StudioViewProv
   paint();
   const showIfHosted = () => (cfg().mode === 'hosted' ? item.show() : item.hide());
   showIfHosted();
-  context.subscriptions.push(item, vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('mnueron')) showIfHosted(); }));
+  context.subscriptions.push(item, vscode.workspace.onDidChangeConfiguration((e) => {
+    if (!e.affectsConfiguration('mnueron')) return;
+    showIfHosted();
+    // Switching project starts a new chat, so answers don't mix projects.
+    if (e.affectsConfiguration('mnueron.activeNamespace')) { provider.reset(); provider.refreshStatus(); }
+  }));
 
   context.subscriptions.push(
     vscode.commands.registerCommand('mnueron.studio.pickModel', async () => {

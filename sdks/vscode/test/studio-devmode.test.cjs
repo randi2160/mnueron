@@ -11,7 +11,7 @@ const vscode = {
   ViewColumn: { One: 1, Beside: -2 }, StatusBarAlignment: { Right: 2 },
   EventEmitter: class { constructor(){ this.event = () => ({ dispose(){} }); } fire(){} dispose(){} },
   WorkspaceEdit: class { constructor(){ this.ops = []; } replace(u, r, t){ this.ops.push({ u, r, t }); } },
-  Uri: { parse: (u) => u, from: (o) => o },
+  Uri: { parse: (u) => u, from: (o) => o, joinPath: (...p) => p.join('/') },
   workspace: {
     getConfiguration: () => ({ get: (k, d) => ({ mode: 'hosted', hostedUrl: process.env.BASE })[k] ?? d, inspect: () => ({}), update: async () => {} }),
     workspaceFolders: [{ name: 'proj' }], asRelativePath: () => 'src/math.ts', onDidChangeConfiguration: () => ({ dispose(){} }),
@@ -42,7 +42,7 @@ server.listen(0, async () => {
   process.env.BASE = `http://127.0.0.1:${server.address().port}`;
   const dist = require('path').resolve(process.argv[2] || './dist');
   const store = new Map([['mnueron.apiToken','mnu_t']]);
-  const ctx = { subscriptions: [], globalState: { get: () => undefined, update: async () => {} }, secrets: { get: async k => store.get(k), store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose(){} }) } };
+  const ctx = { extensionUri: '/ext', subscriptions: [], globalState: { get: () => undefined, update: async () => {} }, secrets: { get: async k => store.get(k), store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose(){} }) } };
   await require(dist + '/auth.js').initAuth(ctx);
   const { registerStudio } = require(dist + '/studio.js');
   const p = registerStudio(ctx);

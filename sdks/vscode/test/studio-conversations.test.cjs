@@ -4,8 +4,8 @@ const posted = []; const cmds = {}; let pickIdx = 0; let lastChat = null; const 
 const vscode = {
   ViewColumn: { One: 1, Beside: -2 }, StatusBarAlignment: { Right: 2 },
   EventEmitter: class { constructor(){ this.event = () => ({ dispose(){} }); } fire(){} dispose(){} },
-  WorkspaceEdit: class {}, Uri: { parse: (u) => u, from: (o) => o },
-  workspace: { getConfiguration: () => ({ get: (k, d) => ({ mode: 'hosted', hostedUrl: process.env.BASE })[k] ?? d, inspect: () => ({}), update: async () => {} }),
+  WorkspaceEdit: class {}, Uri: { parse: (u) => u, from: (o) => o, joinPath: (...p) => p.join('/') },
+  workspace: { getConfiguration: () => ({ get: (k, d) => ({ mode: 'hosted', hostedUrl: process.env.BASE, activeNamespace: process.env.NS })[k] ?? d, inspect: () => ({}), update: async () => {} }),
     workspaceFolders: [{ name: 'proj' }], asRelativePath: () => 'a.ts', onDidChangeConfiguration: () => ({ dispose(){} }), registerTextDocumentContentProvider: () => ({ dispose(){} }) },
   window: { activeTextEditor: undefined, onDidChangeActiveTextEditor: () => ({ dispose(){} }), registerWebviewViewProvider: () => ({ dispose(){} }),
     createWebviewPanel: () => ({ webview: { options: {}, html: '', onDidReceiveMessage: () => ({}), postMessage: async (m) => panelPosted.push(m) }, reveal(){}, onDidDispose: () => ({}) }),
@@ -27,12 +27,13 @@ const server = http.createServer((req, res) => { let b=''; req.on('data', c => b
 server.listen(0, async () => {
   process.env.BASE = `http://127.0.0.1:${server.address().port}`;
   const dist = require('path').resolve(process.argv[2] || './dist'); const store = new Map([['mnueron.apiToken','mnu_t']]);
-  const ctx = { subscriptions: [], globalState: { get: () => undefined, update: async () => {} }, secrets: { get: async k => store.get(k), store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose(){} }) } };
+  const ctx = { extensionUri: '/ext', subscriptions: [], globalState: { get: () => undefined, update: async () => {} }, secrets: { get: async k => store.get(k), store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose(){} }) } };
   await require(dist + '/auth.js').initAuth(ctx);
   const p = require(dist + '/studio.js').registerStudio(ctx);
   p.view = { webview: { postMessage: async (m) => posted.push(m) } };
   await p.send('first', false);
   assert.equal(lastChat.conversation_id, undefined, 'first message starts a new chat');
+  assert.equal(lastChat.namespace, undefined, "no project when the active namespace is unset/default");
   assert.ok(posted.find((m) => m.type === 'assistant').notes.length === 1, 'notes passed to the panel');
   await p.send('follow up', false);
   assert.equal(lastChat.conversation_id, CONV, 'follow-ups continue the saved chat');
@@ -45,5 +46,9 @@ server.listen(0, async () => {
   await p.send('continue in vscode', false);
   assert.equal(lastChat.conversation_id, 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
   assert.deepEqual(lastChat.messages.map((m) => m.content), ['hi from web', 'hello', 'continue in vscode'], 'history carried over');
+  process.env.NS = 'default'; p.reset(); await p.send('x', false);
+  assert.equal(lastChat.namespace, undefined, '"default" means all projects');
+  process.env.NS = 'mnueron'; await p.send('y', false);
+  assert.equal(lastChat.namespace, 'mnueron', 'the active namespace is the Studio project');
   console.log('vscode conversations: ok'); server.close();
 });

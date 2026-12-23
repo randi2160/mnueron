@@ -39,6 +39,10 @@ Chat inside VS Code that uses your Mnueron memory as context. It runs on the sam
 - **Model picker** in the status bar (`Studio: Auto`): Auto, or a specific model available to your workspace.
 - **`mnueron: Studio usage`**: this period's spend and allowance, with a link to the full report.
 
+**Modes** (picker at the bottom of Studio): **Chat**, **Ask** (explain this code), **Plan** (steps before building), **Build**, **Debug** (root cause, then the fix), **Refactor**, **Review** (findings, most severe first) and **Test**. Code modes send relevant code from your workspace: the open file or selection plus a few related files. Only in trusted workspaces; `.env`, keys and credential files are never read, and secret-looking values are masked before anything leaves your machine. Untick **Workspace code** to send none.
+
+**Changes across files:** in Build, Debug, Refactor and Test, Studio can propose changes to several files. **Review N file changes** opens each one as a diff; you choose **Apply**, **Skip** or **Stop** per file. A file you edited during the review is skipped, and applied changes stay unsaved so you can check them and undo.
+
 **Developer mode**
 - **Open Studio** as a full editor tab beside your code: `Ctrl+Alt+M` (`Cmd+Alt+M` on Mac), or the ✨ button on any file.
 - **Right-click → Mnueron Studio:** Ask Studio… (`Ctrl+Alt+K`), Explain, Fix, Write tests.

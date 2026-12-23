@@ -16,6 +16,22 @@ import * as vscode from 'vscode';
 import { randomUUID } from 'node:crypto';
 
 import { getToken, onDidChangeToken } from './auth.js';
+import { lineStats, parseChanges, type FileChange } from './runtime/changes.js';
+import { gatherWorkspaceContext } from './runtime/context.js';
+
+/** Studio modes (mirrors /api/studio/modes; the server holds the instructions). */
+export const MODES = [
+  { id: 'chat', label: 'Chat', wantsCode: false },
+  { id: 'ask', label: 'Ask', wantsCode: true },
+  { id: 'plan', label: 'Plan', wantsCode: true },
+  { id: 'build', label: 'Build', wantsCode: true },
+  { id: 'debug', label: 'Debug', wantsCode: true },
+  { id: 'refactor', label: 'Refactor', wantsCode: true },
+  { id: 'review', label: 'Review', wantsCode: true },
+  { id: 'test', label: 'Test', wantsCode: true },
+] as const;
+export type ModeId = (typeof MODES)[number]['id'];
+const MODE_KEY = 'mnueron.studio.mode';
 
 type Msg = { role: 'user' | 'assistant'; content: string };
 const MODEL_KEY = 'mnueron.studio.model';
@@ -56,13 +72,15 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<{ ok: true;
 /** Markdown-ish answer → safe HTML with code blocks that can be inserted. Pure. */
 export function renderAnswer(text: string): string {
   const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-  const parts = text.split(/```([\w+-]*)\n([\s\S]*?)```/g);
+  // Groups per block: language, optional file= path, code.
+  const parts = text.split(/```([\w+#.-]*)(?:[ \t]+file=("[^"\n]+"|'[^'\n]+'|\S+))?[^\n]*\n([\s\S]*?)```/g);
   let html = '';
   for (let i = 0; i < parts.length; i++) {
-    if (i % 3 === 0) {
+    if (i % 4 === 0) {
       html += parts[i].split(/\n{2,}/).filter((p) => p.trim()).map((p) => `<p>${esc(p).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>')}</p>`).join('');
-    } else if (i % 3 === 2) {
-      const lang = esc(parts[i - 1] || '');
+    } else if (i % 4 === 3) {
+      const file = (parts[i - 1] || '').replace(/^["']|["']$/g, '');
+      const lang = esc(file ? `${parts[i - 2] || ''} · ${file}` : parts[i - 2] || '');
       html += `<div class="code"><div class="bar"><span>${lang}</span><button data-act="apply" title="Preview as a diff, then apply">Apply</button><button data-act="insert">Insert</button><button data-act="copy">Copy</button></div><pre><code>${esc(parts[i])}</code></pre></div>`;
     }
   }
@@ -79,6 +97,8 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   private history: Msg[] = [];
   /** The saved chat this panel is continuing (migration 100); null = a new chat. */
   private conversationId: string | null = null;
+  /** File changes from the last answer, waiting for review. */
+  private pending: FileChange[] = [];
   private busy = false;
 
   constructor(private readonly context: vscode.ExtensionContext) {
@@ -116,7 +136,9 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     webview.html = this.html();
     webview.onDidReceiveMessage(async (m) => {
       if (m.type === 'send') log('message received from panel');
-      if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true);
+      if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true, { useCode: m.useCode !== false });
+      else if (m.type === 'mode' && typeof m.mode === 'string' && MODES.some((x) => x.id === m.mode)) { await this.context.globalState.update(MODE_KEY, m.mode); this.refreshStatus(); }
+      else if (m.type === 'reviewChanges') await this.reviewChanges();
       else if (m.type === 'insert' && typeof m.code === 'string') await insertAtCursor(m.code, this.editor());
       else if (m.type === 'apply' && typeof m.code === 'string') await this.apply(m.code);
       else if (m.type === 'copy' && typeof m.code === 'string') await vscode.env.clipboard.writeText(m.code);
@@ -144,6 +166,57 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       }
     }
     log(`opened saved chat ${r.data.conversation.id}`);
+  }
+
+  /** Review the last answer's file changes one by one: diff, then Apply / Skip / Stop. Nothing changes without a yes. */
+  async reviewChanges(): Promise<void> {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+    if (!root || this.pending.length === 0) { void vscode.window.showInformationMessage('mnueron: no file changes to review.'); return; }
+    if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage('mnueron: trust this workspace before applying changes.'); return; }
+    const items = [];
+    for (const c of this.pending) {
+      const uri = vscode.Uri.joinPath(root, ...c.path.split('/'));
+      let before = '';
+      let exists = true;
+      try { before = new TextDecoder().decode(await vscode.workspace.fs.readFile(uri)); } catch { exists = false; }
+      const st = lineStats(before, c.content);
+      items.push({ label: c.path, description: exists ? `+${st.added} −${st.removed}` : `new file, ${c.content.split('\n').length} lines`, picked: true, change: c, uri, before, exists });
+    }
+    const chosen = await vscode.window.showQuickPick(items, { canPickMany: true, placeHolder: 'Choose the files to review (each opens as a diff before anything changes)' });
+    if (!chosen || chosen.length === 0) return;
+    let applied = 0;
+    for (const it of chosen) {
+      const key = `${Date.now()}-${applied}-${it.label}`;
+      proposals.set(key, it.change.content);
+      const right = vscode.Uri.from({ scheme: PROPOSED_SCHEME, path: '/' + it.change.path, query: key });
+      const left = it.exists ? it.uri : vscode.Uri.from({ scheme: PROPOSED_SCHEME, path: '/' + it.change.path, query: key + '-empty' });
+      if (!it.exists) proposals.set(key + '-empty', '');
+      await vscode.commands.executeCommand('vscode.diff', left, right, `${it.change.path} ↔ Studio's change${it.exists ? '' : ' (new file)'}`, { preview: true, viewColumn: vscode.ViewColumn.One });
+      const pick = await vscode.window.showInformationMessage(`Apply Studio's change to ${it.change.path}?`, 'Apply', 'Skip', 'Stop');
+      proposals.delete(key); proposals.delete(key + '-empty');
+      if (pick === 'Stop' || pick === undefined) break;
+      if (pick !== 'Apply') continue;
+      // Refuse if the file changed since the review started: never overwrite the developer's edits.
+      let now = '';
+      let existsNow = true;
+      try { now = new TextDecoder().decode(await vscode.workspace.fs.readFile(it.uri)); } catch { existsNow = false; }
+      const open = vscode.workspace.textDocuments.find((d) => d.uri.toString() === it.uri.toString());
+      if (existsNow !== it.exists || now !== it.before || (open && open.isDirty && open.getText() !== it.before)) {
+        void vscode.window.showWarningMessage(`mnueron: ${it.change.path} changed while you were reviewing, so it was skipped.`);
+        continue;
+      }
+      const edit = new vscode.WorkspaceEdit();
+      if (it.exists) {
+        const doc = await vscode.workspace.openTextDocument(it.uri);
+        edit.replace(it.uri, new vscode.Range(0, 0, doc.lineCount, 0), it.change.content);
+      } else {
+        edit.createFile(it.uri, { ignoreIfExists: false });
+        edit.insert(it.uri, new vscode.Position(0, 0), it.change.content);
+      }
+      if (await vscode.workspace.applyEdit(edit)) { applied++; log(`applied Studio change to ${it.change.path}`); }
+    }
+    // Applied edits are left unsaved, so Ctrl+Z and the Source Control view can undo them.
+    if (applied) void vscode.window.showInformationMessage(`mnueron: applied ${applied} file change(s). They're unsaved: review, then save.`);
   }
 
   /** Show Studio's code as a diff against the target (or cursor), then apply only on the user's yes. */
@@ -189,7 +262,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   private statusText(): string {
     if (cfg().mode !== 'hosted') return "Studio works in hosted mode: set 'mnueron.mode' to hosted.";
     if (!getToken()) return 'Sign in to use Studio.';
-    return `Model: ${this.context.globalState.get<string>(MODEL_KEY) || 'Auto'} · Project: ${cfg().project ?? 'all'}`;
+    return `Mode: ${MODES.find((x) => x.id === this.mode())?.label} · Model: ${this.context.globalState.get<string>(MODEL_KEY) || 'Auto'} · Project: ${cfg().project ?? 'all'}`;
   }
 
   private post(m: unknown): void {
@@ -197,23 +270,50 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     void this.panel?.webview.postMessage(m);
   }
 
-  async send(text: string, withSelection: boolean): Promise<void> {
+  mode(): ModeId {
+    const m = this.context.globalState.get<string>(MODE_KEY);
+    return (MODES.find((x) => x.id === m)?.id ?? 'chat') as ModeId;
+  }
+
+  async send(text: string, withSelection: boolean, opts: { useCode?: boolean; mode?: ModeId } = {}): Promise<void> {
     if (this.busy || !text.trim()) return;
     if (cfg().mode !== 'hosted') { const m = "Studio needs hosted mode. Set 'mnueron.mode' to hosted in Settings."; this.post({ type: 'error', text: m }); void vscode.window.showWarningMessage(`Mnueron: ${m}`); return; }
     let content = text.trim();
     let task: 'chat' | 'code' = 'chat';
     const ed = this.editor();
+    const mode = opts.mode ?? this.mode();
+    // In code modes the workspace code already carries the selection; don't send it twice.
+    const codeContext = !!MODES.find((x) => x.id === mode)?.wantsCode && opts.useCode !== false && vscode.workspace.isTrusted;
     if (withSelection && ed && !ed.selection.isEmpty) {
       this.target = { uri: ed.document.uri, range: ed.selection, file: vscode.workspace.asRelativePath(ed.document.uri) };
+      task = 'code';
+    }
+    if (withSelection && ed && !ed.selection.isEmpty && !codeContext) {
       const sel = ed.document.getText(ed.selection).slice(0, MAX_SELECTION_CHARS);
       const file = vscode.workspace.asRelativePath(ed.document.uri);
       content += `\n\nSelected code from ${file} (${ed.document.languageId}):\n\`\`\`${ed.document.languageId}\n${sel}\n\`\`\``;
       task = 'code';
     }
+    // Code modes bring in workspace code (local runtime: trusted workspaces, secrets filtered).
+    let codeFiles: string[] = [];
+    if (MODES.find((x) => x.id === mode)?.wantsCode && opts.useCode !== false) {
+      try {
+        const wc = await gatherWorkspaceContext(text, ed);
+        if (wc) {
+          content += `\n\n${wc.block}`;
+          codeFiles = wc.files;
+          log(`workspace code: ${wc.files.join(', ')}${wc.redactions ? ` (${wc.redactions} secret values masked)` : ''}`);
+        } else if (!vscode.workspace.isTrusted) {
+          log('workspace code skipped: this workspace is not trusted');
+        }
+      } catch (e) {
+        log(`workspace code failed: ${(e as Error).message}`);
+      }
+    }
     this.history.push({ role: 'user', content });
     this.history = this.history.slice(-MAX_HISTORY);
     this.busy = true;
-    this.post({ type: 'user', text: text.trim(), withSelection: task === 'code' });
+    this.post({ type: 'user', text: text.trim(), withSelection: task === 'code', files: codeFiles, mode });
     this.post({ type: 'busy', on: true });
     log(`sending (${task}) to ${cfg().hostedUrl}/api/studio/chat`);
     let done!: () => void;
@@ -221,9 +321,9 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     try {
       const model = this.context.globalState.get<string>(MODEL_KEY) || undefined;
       const repo = vscode.workspace.workspaceFolders?.[0]?.name;
-      const r = await api<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number }; notes?: { n: number; kind: string; source: string; date?: string; preview: string }[]; conversation_id?: string | null }>('/api/studio/chat', {
+      const r = await api<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number }; notes?: { n: number; kind: string; source: string; date?: string; preview: string }[]; conversation_id?: string | null; mode?: { id: string; proposesChanges: boolean } | null }>('/api/studio/chat', {
         method: 'POST',
-        body: JSON.stringify({ request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode', ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) }),
+        body: JSON.stringify({ request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode', mode, ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) }),
       });
       if (!r.ok) {
         log(`chat failed: HTTP ${r.status} ${r.error}${r.detail ? ' | ' + r.detail : ''} | why: ${r.why ? (r.why.length ? r.why.join('; ') : '(empty list)') : '(not sent by server)'}`);
@@ -238,6 +338,13 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       const cost = r.data.costMicros / 1e6;
       const meta = `${r.data.model.provider}/${r.data.model.modelId} · $${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}${r.data.billing === 'byok' ? ' on your OpenAI account' : ''} · ${r.data.context.used} notes`;
       this.post({ type: 'assistant', html: renderAnswer(r.data.text), meta, notes: (r.data.notes ?? []).slice(0, 20) });
+      // Multi-file changes: offer a review, never apply on their own.
+      const parsed = parseChanges(r.data.text);
+      this.pending = parsed.changes;
+      if (parsed.changes.length || parsed.rejected.length) {
+        this.post({ type: 'changes', files: parsed.changes.map((c) => c.path), rejected: parsed.rejected });
+        log(`answer proposes ${parsed.changes.length} file change(s)${parsed.rejected.length ? `; ignored ${parsed.rejected.map((x) => `${x.path} (${x.reason})`).join(', ')}` : ''}`);
+      }
     } catch (e) {
       log(`chat error: ${(e as Error).message}`);
       this.history.pop();
@@ -277,6 +384,8 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
 <div id="composer">
   <textarea id="q" placeholder="Ask Studio. Enter to send, Shift+Enter for a new line." aria-label="Message"></textarea>
   <div class="row">
+    <select id="mode" title="Studio mode" aria-label="Mode">${MODES.map((m) => `<option value="${m.id}">${m.label}</option>`).join('')}</select>
+    <label title="Send relevant code from this workspace (secrets are filtered)"><input type="checkbox" id="code" checked> Workspace code</label>
     <label class="grow"><input type="checkbox" id="sel"> Include selection</label>
     <button id="model" title="Choose model">Model</button>
     <button id="new" title="Start a new chat">New</button>
@@ -288,7 +397,10 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   const log = document.getElementById('log'), q = document.getElementById('q'), send = document.getElementById('send');
   const add = (cls, html) => { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.appendChild(d); log.scrollTop = log.scrollHeight; return d; };
   const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const go = () => { const t = q.value.trim(); if (!t || send.disabled) return; vscode.postMessage({ type: 'send', text: t, withSelection: document.getElementById('sel').checked }); q.value = ''; };
+  const go = () => { const t = q.value.trim(); if (!t || send.disabled) return; vscode.postMessage({ type: 'send', text: t, withSelection: document.getElementById('sel').checked, useCode: document.getElementById('code').checked }); q.value = ''; };
+  const modeSel = document.getElementById('mode');
+  modeSel.value = ${JSON.stringify(this.mode())};
+  modeSel.onchange = () => vscode.postMessage({ type: 'mode', mode: modeSel.value });
   send.onclick = go;
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } });
   document.getElementById('new').onclick = () => vscode.postMessage({ type: 'new' });
@@ -303,7 +415,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   window.addEventListener('message', (ev) => {
     const m = ev.data;
     if (m.type === 'status') document.getElementById('status').textContent = m.text;
-    else if (m.type === 'user') add('u', esc(m.text) + (m.withSelection ? ' <span class="meta">(with selection)</span>' : ''));
+    else if (m.type === 'user') add('u', esc(m.text) + (m.mode && m.mode !== 'chat' ? ' <span class="meta">[' + esc(m.mode) + ']</span>' : '') + (m.withSelection ? ' <span class="meta">(with selection)</span>' : '') + (m.files && m.files.length ? '<div class="meta">code: ' + m.files.map(esc).join(', ') + '</div>' : ''));
     else if (m.type === 'assistant') {
       const d = add('a', m.html); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = m.meta; d.appendChild(meta);
       if (Array.isArray(m.notes) && m.notes.length) {
@@ -321,6 +433,16 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     else if (m.type === 'error') add('err', esc(m.text) + (m.signIn ? ' <button data-act="signin">Sign in</button>' : ''));
     else if (m.type === 'busy') { send.disabled = m.on; if (m.on) thinking = add('meta', 'Thinking…'); else if (thinking) { thinking.remove(); thinking = null; } }
     else if (m.type === 'clear') log.innerHTML = '';
+    else if (m.type === 'changes') {
+      const d = add('meta', '');
+      if (m.files.length) {
+        const b = document.createElement('button'); b.className = 'primary';
+        b.textContent = 'Review ' + m.files.length + ' file change' + (m.files.length === 1 ? '' : 's') + ': ' + m.files.slice(0, 3).join(', ') + (m.files.length > 3 ? '…' : '');
+        b.onclick = () => vscode.postMessage({ type: 'reviewChanges' });
+        d.appendChild(b);
+      }
+      if (m.rejected.length) { const r = document.createElement('div'); r.textContent = 'Not applied: ' + m.rejected.map((x) => x.path + ' (' + x.reason + ')').join(', '); d.appendChild(r); }
+    }
   });
 </script></body></html>`;
   }
@@ -346,16 +468,17 @@ export function registerStudio(context: vscode.ExtensionContext): StudioViewProv
     void vscode.window.showWarningMessage('mnueron: select some code first.');
     return false;
   };
-  const action = (prompt: string) => async () => {
+  const action = (prompt: string, mode: ModeId) => async () => {
     if (!needsSelection()) return;
     provider.openPanel();
-    await provider.send(prompt, true);
+    // The selection is the subject; the mode adds related workspace code and its instructions.
+    await provider.send(prompt, true, { mode });
   };
   context.subscriptions.push(
     vscode.commands.registerCommand('mnueron.studio.open', () => provider.openPanel()),
-    vscode.commands.registerCommand('mnueron.studio.explain', action('Explain what this code does, step by step, and point out anything risky or wrong.')),
-    vscode.commands.registerCommand('mnueron.studio.fix', action('Find and fix bugs in this code. Explain each fix briefly, then give the full corrected code in one code block that can replace the selection.')),
-    vscode.commands.registerCommand('mnueron.studio.tests', action("Write unit tests for this code. Match the project's existing test style if you know it, and say which file they should go in.")),
+    vscode.commands.registerCommand('mnueron.studio.explain', action('Explain what this code does, step by step, and point out anything risky or wrong.', 'ask')),
+    vscode.commands.registerCommand('mnueron.studio.fix', action('Find and fix bugs in this code. Explain each fix briefly, then give the full corrected code in one code block that can replace the selection.', 'debug')),
+    vscode.commands.registerCommand('mnueron.studio.tests', action("Write unit tests for this code. Match the project's existing test style if you know it, and say which file they should go in.", 'test')),
     vscode.commands.registerCommand('mnueron.studio.ask', async () => {
       const ed = provider.editor();
       const q = await vscode.window.showInputBox({ prompt: ed && !ed.selection.isEmpty ? 'Ask Studio about the selected code' : 'Ask Studio', placeHolder: 'e.g. how should this handle a missing org?' });

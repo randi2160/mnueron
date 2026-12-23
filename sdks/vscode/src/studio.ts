@@ -1,0 +1,251 @@
+/**
+ * Mnueron Studio inside VS Code (phase 1).
+ *
+ *   - "Studio" sidebar panel: chat that uses your Mnueron memory as context,
+ *     through the same /api/studio/chat as the web app (same billing,
+ *     allowance, own-key setting and provider rules).
+ *   - Optional: send the current selection with the question.
+ *   - Code blocks in answers have Insert (at the cursor) and Copy.
+ *   - Status bar model picker (Auto or a specific model).
+ *   - "mnueron: Studio usage" shows this period's spend.
+ *
+ * Needs hosted mode and "mnueron: Sign in". The token never reaches the
+ * webview: all requests are made here, in the extension.
+ */
+import * as vscode from 'vscode';
+import { randomUUID } from 'node:crypto';
+
+import { getToken, onDidChangeToken } from './auth.js';
+
+type Msg = { role: 'user' | 'assistant'; content: string };
+const MODEL_KEY = 'mnueron.studio.model';
+const MAX_HISTORY = 20;
+const MAX_SELECTION_CHARS = 12_000;
+
+function cfg() {
+  const c = vscode.workspace.getConfiguration('mnueron');
+  return { mode: c.get<'local' | 'hosted'>('mode', 'local'), hostedUrl: c.get<string>('hostedUrl', 'https://www.mnueron.com').replace(/\/$/, '') };
+}
+
+async function api<T>(path: string, init: RequestInit = {}): Promise<{ ok: true; data: T } | { ok: false; status: number; error: string; why?: string[] }> {
+  const token = getToken();
+  if (!token) return { ok: false, status: 401, error: "Run 'mnueron: Sign in' first." };
+  const { hostedUrl } = cfg();
+  let r: Response;
+  try {
+    r = await fetch(`${hostedUrl}${path}`, { ...init, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...(init.headers ?? {}) } });
+  } catch (e) {
+    return { ok: false, status: 0, error: `Couldn't reach ${hostedUrl}: ${(e as Error).message}` };
+  }
+  const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!r.ok) return { ok: false, status: r.status, error: typeof j.error === 'string' ? j.error : `HTTP ${r.status}`, why: Array.isArray(j.why) ? (j.why as string[]) : undefined };
+  return { ok: true, data: j as T };
+}
+
+/** Markdown-ish answer → safe HTML with code blocks that can be inserted. Pure. */
+export function renderAnswer(text: string): string {
+  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const parts = text.split(/```([\w+-]*)\n([\s\S]*?)```/g);
+  let html = '';
+  for (let i = 0; i < parts.length; i++) {
+    if (i % 3 === 0) {
+      html += parts[i].split(/\n{2,}/).filter((p) => p.trim()).map((p) => `<p>${esc(p).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>')}</p>`).join('');
+    } else if (i % 3 === 2) {
+      const lang = esc(parts[i - 1] || '');
+      html += `<div class="code"><div class="bar"><span>${lang}</span><button data-act="insert">Insert</button><button data-act="copy">Copy</button></div><pre><code>${esc(parts[i])}</code></pre></div>`;
+    }
+  }
+  return html;
+}
+
+export class StudioViewProvider implements vscode.WebviewViewProvider {
+  public static readonly viewType = 'mnueron.studio';
+  private view?: vscode.WebviewView;
+  private history: Msg[] = [];
+  private busy = false;
+
+  constructor(private readonly context: vscode.ExtensionContext) {}
+
+  resolveWebviewView(view: vscode.WebviewView): void {
+    this.view = view;
+    view.webview.options = { enableScripts: true };
+    view.webview.html = this.html();
+    view.webview.onDidReceiveMessage(async (m) => {
+      if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true);
+      else if (m.type === 'insert' && typeof m.code === 'string') await insertAtCursor(m.code);
+      else if (m.type === 'copy' && typeof m.code === 'string') await vscode.env.clipboard.writeText(m.code);
+      else if (m.type === 'new') this.reset();
+      else if (m.type === 'signin') void vscode.commands.executeCommand('mnueron.signIn');
+      else if (m.type === 'model') void vscode.commands.executeCommand('mnueron.studio.pickModel');
+    }, undefined, this.context.subscriptions);
+    this.context.subscriptions.push(onDidChangeToken(() => this.post({ type: 'status', text: this.statusText() })));
+    this.post({ type: 'status', text: this.statusText() });
+  }
+
+  refreshStatus(): void {
+    this.post({ type: 'status', text: this.statusText() });
+  }
+
+  reset(): void {
+    this.history = [];
+    this.post({ type: 'clear' });
+  }
+
+  private statusText(): string {
+    if (cfg().mode !== 'hosted') return "Studio works in hosted mode: set 'mnueron.mode' to hosted.";
+    if (!getToken()) return 'Sign in to use Studio.';
+    return `Model: ${this.context.globalState.get<string>(MODEL_KEY) || 'Auto'}`;
+  }
+
+  private post(m: unknown): void {
+    void this.view?.webview.postMessage(m);
+  }
+
+  async send(text: string, withSelection: boolean): Promise<void> {
+    if (this.busy || !text.trim()) return;
+    if (cfg().mode !== 'hosted') { this.post({ type: 'error', text: "Studio needs hosted mode. Set 'mnueron.mode' to hosted in Settings." }); return; }
+    let content = text.trim();
+    let task: 'chat' | 'code' = 'chat';
+    const ed = vscode.window.activeTextEditor;
+    if (withSelection && ed && !ed.selection.isEmpty) {
+      const sel = ed.document.getText(ed.selection).slice(0, MAX_SELECTION_CHARS);
+      const file = vscode.workspace.asRelativePath(ed.document.uri);
+      content += `\n\nSelected code from ${file} (${ed.document.languageId}):\n\`\`\`${ed.document.languageId}\n${sel}\n\`\`\``;
+      task = 'code';
+    }
+    this.history.push({ role: 'user', content });
+    this.history = this.history.slice(-MAX_HISTORY);
+    this.busy = true;
+    this.post({ type: 'user', text: text.trim(), withSelection: task === 'code' });
+    this.post({ type: 'busy', on: true });
+    try {
+      const model = this.context.globalState.get<string>(MODEL_KEY) || undefined;
+      const repo = vscode.workspace.workspaceFolders?.[0]?.name;
+      const r = await api<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number } }>('/api/studio/chat', {
+        method: 'POST',
+        body: JSON.stringify({ request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode' }),
+      });
+      if (!r.ok) {
+        this.history.pop();
+        this.post({ type: 'error', text: r.error + (r.why?.length ? ` Why: ${r.why.join('; ')}.` : ''), signIn: r.status === 401 });
+        return;
+      }
+      this.history.push({ role: 'assistant', content: r.data.text });
+      const cost = r.data.costMicros / 1e6;
+      const meta = `${r.data.model.provider}/${r.data.model.modelId} · $${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}${r.data.billing === 'byok' ? ' on your OpenAI account' : ''} · ${r.data.context.used} notes`;
+      this.post({ type: 'assistant', html: renderAnswer(r.data.text), meta });
+    } finally {
+      this.busy = false;
+      this.post({ type: 'busy', on: false });
+    }
+  }
+
+  private html(): string {
+    const nonce = randomUUID().replace(/-/g, '');
+    return /* html */ `<!DOCTYPE html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
+<style>
+  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 0 8px; display: flex; flex-direction: column; height: 100vh; margin: 0; }
+  #log { flex: 1; overflow-y: auto; padding: 8px 0; }
+  .u { background: var(--vscode-input-background); border-radius: 6px; padding: 6px 8px; margin: 8px 0 4px; white-space: pre-wrap; }
+  .a { padding: 2px 0 6px; } .a p { margin: 6px 0; }
+  .meta { font-size: 11px; opacity: .7; margin-bottom: 8px; }
+  .err { color: var(--vscode-errorForeground); margin: 6px 0; }
+  .code { border: 1px solid var(--vscode-panel-border); border-radius: 4px; margin: 6px 0; }
+  .bar { display: flex; gap: 4px; align-items: center; padding: 2px 4px; font-size: 11px; background: var(--vscode-editorWidget-background); }
+  .bar span { flex: 1; opacity: .7; } pre { margin: 0; padding: 6px; overflow-x: auto; }
+  button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: 0; border-radius: 3px; padding: 2px 8px; cursor: pointer; }
+  button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
+  #composer { border-top: 1px solid var(--vscode-panel-border); padding: 6px 0 8px; }
+  textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 54px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); border-radius: 4px; padding: 6px; font-family: inherit; }
+  .row { display: flex; gap: 6px; align-items: center; margin-top: 4px; font-size: 11px; } .row .grow { flex: 1; }
+  #status { font-size: 11px; opacity: .8; padding-top: 6px; }
+</style></head><body>
+<div id="status"></div>
+<div id="log" aria-live="polite"></div>
+<div id="composer">
+  <textarea id="q" placeholder="Ask Studio. Enter to send, Shift+Enter for a new line." aria-label="Message"></textarea>
+  <div class="row">
+    <label class="grow"><input type="checkbox" id="sel"> Include selection</label>
+    <button id="model" title="Choose model">Model</button>
+    <button id="new" title="Start a new chat">New</button>
+    <button id="send" class="primary">Send</button>
+  </div>
+</div>
+<script nonce="${nonce}">
+  const vscode = acquireVsCodeApi();
+  const log = document.getElementById('log'), q = document.getElementById('q'), send = document.getElementById('send');
+  const add = (cls, html) => { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.appendChild(d); log.scrollTop = log.scrollHeight; return d; };
+  const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const go = () => { const t = q.value.trim(); if (!t || send.disabled) return; vscode.postMessage({ type: 'send', text: t, withSelection: document.getElementById('sel').checked }); q.value = ''; };
+  send.onclick = go;
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } });
+  document.getElementById('new').onclick = () => vscode.postMessage({ type: 'new' });
+  document.getElementById('model').onclick = () => vscode.postMessage({ type: 'model' });
+  log.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-act]'); if (!b) return;
+    if (b.dataset.act === 'signin') { vscode.postMessage({ type: 'signin' }); return; }
+    const code = b.closest('.code').querySelector('code').textContent;
+    vscode.postMessage({ type: b.dataset.act, code });
+  });
+  let thinking = null;
+  window.addEventListener('message', (ev) => {
+    const m = ev.data;
+    if (m.type === 'status') document.getElementById('status').textContent = m.text;
+    else if (m.type === 'user') add('u', esc(m.text) + (m.withSelection ? ' <span class="meta">(with selection)</span>' : ''));
+    else if (m.type === 'assistant') { const d = add('a', m.html); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = m.meta; d.appendChild(meta); }
+    else if (m.type === 'error') add('err', esc(m.text) + (m.signIn ? ' <button data-act="signin">Sign in</button>' : ''));
+    else if (m.type === 'busy') { send.disabled = m.on; if (m.on) thinking = add('meta', 'Thinking…'); else if (thinking) { thinking.remove(); thinking = null; } }
+    else if (m.type === 'clear') log.innerHTML = '';
+  });
+</script></body></html>`;
+  }
+}
+
+async function insertAtCursor(code: string): Promise<void> {
+  const ed = vscode.window.activeTextEditor;
+  if (!ed) { await vscode.env.clipboard.writeText(code); void vscode.window.showInformationMessage('mnueron: no open editor, so the code was copied instead.'); return; }
+  await ed.edit((b) => (ed.selection.isEmpty ? b.insert(ed.selection.active, code) : b.replace(ed.selection, code)));
+}
+
+/** Status bar model picker + commands. Call from activate(). */
+export function registerStudio(context: vscode.ExtensionContext): StudioViewProvider {
+  const provider = new StudioViewProvider(context);
+  context.subscriptions.push(vscode.window.registerWebviewViewProvider(StudioViewProvider.viewType, provider, { webviewOptions: { retainContextWhenHidden: true } }));
+
+  const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
+  item.command = 'mnueron.studio.pickModel';
+  const paint = () => { item.text = `$(sparkle) Studio: ${context.globalState.get<string>(MODEL_KEY) || 'Auto'}`; item.tooltip = 'Mnueron Studio model (click to change)'; };
+  paint();
+  const showIfHosted = () => (cfg().mode === 'hosted' ? item.show() : item.hide());
+  showIfHosted();
+  context.subscriptions.push(item, vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration('mnueron')) showIfHosted(); }));
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('mnueron.studio.pickModel', async () => {
+      const r = await api<{ mode: string; autoRouting: boolean; models: { provider: string; modelId: string; tier: string; priceInPerMTok: number; priceOutPerMTok: number }[] }>('/api/studio/models');
+      if (!r.ok) { void vscode.window.showErrorMessage(`mnueron: ${r.error}`); return; }
+      const items: (vscode.QuickPickItem & { value: string })[] = [
+        ...(r.data.autoRouting ? [{ label: 'Auto', description: 'Studio picks a model for each request', value: '' }] : []),
+        ...r.data.models.map((m) => ({ label: m.modelId, description: `${m.provider} · ${m.tier}`, detail: `$${m.priceInPerMTok} in / $${m.priceOutPerMTok} out per 1M tokens${r.data.mode === 'own_key' ? ' (billed to your OpenAI account)' : ''}`, value: m.modelId })),
+      ];
+      if (items.length === 0) { void vscode.window.showWarningMessage('mnueron: no Studio models are available for your workspace yet.'); return; }
+      const pick = await vscode.window.showQuickPick(items, { placeHolder: 'Model for Mnueron Studio' });
+      if (!pick) return;
+      await context.globalState.update(MODEL_KEY, pick.value);
+      paint();
+      provider.refreshStatus();
+    }),
+    vscode.commands.registerCommand('mnueron.studio.newChat', () => provider.reset()),
+    vscode.commands.registerCommand('mnueron.studio.usage', async () => {
+      const r = await api<{ period: { end: string }; totals: { spentMicros: number; budgetMicros: number; usedPct: number; byokRequests?: number; byokCostMicros?: number } }>('/api/studio/usage');
+      if (!r.ok) { void vscode.window.showErrorMessage(`mnueron: ${r.error}`); return; }
+      const t = r.data.totals;
+      const usd = (m: number) => `$${(m / 1e6).toFixed(m && m < 10_000 ? 4 : 2)}`;
+      const own = t.byokRequests ? ` · ${t.byokRequests} on your own key (${usd(t.byokCostMicros ?? 0)}, billed by OpenAI)` : '';
+      const choice = await vscode.window.showInformationMessage(`Studio this period: ${usd(t.spentMicros)} of ${usd(t.budgetMicros)} (${t.usedPct}%) until ${r.data.period.end}${own}.`, 'Open report');
+      if (choice) void vscode.env.openExternal(vscode.Uri.parse(`${cfg().hostedUrl}/dashboard/studio#usage`));
+    }),
+  );
+  return provider;
+}

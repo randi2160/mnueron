@@ -28,6 +28,7 @@ import * as path from 'node:path';
 import { MnueronClient, Memory } from './client.js';
 import { MnueronSuggestionsProvider } from './suggestions-view.js';
 import { cmdSignIn, cmdSignOut, getToken, initAuth, onDidChangeToken } from './auth.js';
+import { registerStudio } from './studio.js';
 
 let client: MnueronClient;
 let statusBar: vscode.StatusBarItem;
@@ -37,6 +38,9 @@ export async function activate(context: vscode.ExtensionContext) {
   // Load the token from secure storage (and move any old settings.json token there) first.
   await initAuth(context);
   client = makeClient();
+
+  // Mnueron Studio: chat with your memory as context, model picker, usage.
+  registerStudio(context);
 
   memoryProvider = new MemoryTreeProvider();
   context.subscriptions.push(

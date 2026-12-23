@@ -2,7 +2,7 @@
   "name": "mnueron-vscode",
   "displayName": "mnueron — AI memory",
   "description": "Save, search, and inject memories from mnueron — works alongside Copilot, Cursor, and Cline.",
-  "version": "0.1.11",
+  "version": "0.2.0",
   "publisher": "mnueron",
   "engines": {
     "vscode": "^1.85.0"
@@ -63,6 +63,19 @@
       {
         "command": "mnueron.signOut",
         "title": "mnueron: Sign out"
+      },
+      {
+        "command": "mnueron.studio.pickModel",
+        "title": "mnueron: Choose Studio model"
+      },
+      {
+        "command": "mnueron.studio.newChat",
+        "title": "mnueron: New Studio chat",
+        "icon": "$(add)"
+      },
+      {
+        "command": "mnueron.studio.usage",
+        "title": "mnueron: Studio usage"
       }
     ],
     "keybindings": [
@@ -96,6 +109,11 @@
           "command": "mnueron.switchNamespace",
           "when": "view == mnueronMemories",
           "group": "navigation"
+        },
+        {
+          "command": "mnueron.studio.newChat",
+          "when": "view == mnueron.studio",
+          "group": "navigation"
         }
       ]
     },
@@ -110,6 +128,12 @@
     },
     "views": {
       "mnueron": [
+        {
+          "type": "webview",
+          "id": "mnueron.studio",
+          "name": "Studio",
+          "icon": "media/sidebar.svg"
+        },
         {
           "id": "mnueronMemories",
           "name": "Memories",

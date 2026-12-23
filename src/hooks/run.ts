@@ -14,7 +14,7 @@ import { redact } from '../store/redactor.js';
 import type { Memory } from '../store/provider.js';
 import {
   coverage, digestTranscript, formatRecall, hookSettings, hooksStatus, installOurHooks, MEMORY_GUIDANCE,
-  projectKey, rankSessionStart, removeOurHooks, shouldRecallForPrompt, type ClaudeSettings, type RecallItem,
+  projectKey, rankSessionStart, removeOurHooks, shellPath, shouldRecallForPrompt, type ClaudeSettings, type RecallItem,
 } from './claude-code.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -165,8 +165,7 @@ export function claudeSettingsPath(scope: 'user' | 'project', cwd = process.cwd(
 
 /** How hooks call Mnueron: absolute node + dist/hook.js, so it works without a global install. */
 export function hookBaseCommand(): string {
-  const q = (p: string) => (/[\s"]/.test(p) ? `"${p.replace(/"/g, '\\"')}"` : p);
-  return `${q(process.execPath)} ${q(HOOK_ENTRY)}`;
+  return `${shellPath(process.execPath)} ${shellPath(HOOK_ENTRY)}`;
 }
 
 function readSettings(path: string): ClaudeSettings {

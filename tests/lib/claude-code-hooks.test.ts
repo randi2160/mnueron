@@ -123,3 +123,15 @@ describe('switches', () => {
     expect(hookSettings({ MNUERON_HOOK_PROMPT: 'false' }).promptRecall).toBe(false);
   });
 });
+
+import { shellPath } from '../../src/hooks/claude-code.js';
+describe('hook command paths', () => {
+  it('Windows paths survive bash: forward slashes, quoted', () => {
+    expect(shellPath('C:\\nvm4w\\nodejs\\node.exe', 'win32')).toBe('"C:/nvm4w/nodejs/node.exe"');
+    expect(shellPath('C:\\Program Files\\nodejs\\node.exe', 'win32')).toBe('"C:/Program Files/nodejs/node.exe"');
+  });
+  it('POSIX paths are quoted and escaped', () => {
+    expect(shellPath('/usr/local/bin/node', 'linux')).toBe('"/usr/local/bin/node"');
+    expect(shellPath('/tmp/a"b$c', 'linux')).toBe('"/tmp/a\\"b\\$c"');
+  });
+});

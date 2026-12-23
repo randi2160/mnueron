@@ -18,6 +18,8 @@ import { randomUUID } from 'node:crypto';
 import { getToken, onDidChangeToken } from './auth.js';
 import { lineStats, parseChanges, type FileChange } from './runtime/changes.js';
 import { gatherWorkspaceContext } from './runtime/context.js';
+import { RepoIndex } from './runtime/repo-index.js';
+import { DETECT_FILES, detectTestCommand, failureSummary, runTests } from './runtime/tests.js';
 
 /** Studio modes (mirrors /api/studio/modes; the server holds the instructions). */
 export const MODES = [
@@ -101,7 +103,11 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   private pending: FileChange[] = [];
   private busy = false;
 
+  /** Repository index (local runtime), built on first use in a trusted workspace. */
+  readonly index = new RepoIndex();
+
   constructor(private readonly context: vscode.ExtensionContext) {
+    context.subscriptions.push(this.index);
     this.lastEditor = vscode.window.activeTextEditor;
     context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor((e) => { if (e) this.lastEditor = e; }));
   }
@@ -139,6 +145,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true, { useCode: m.useCode !== false });
       else if (m.type === 'mode' && typeof m.mode === 'string' && MODES.some((x) => x.id === m.mode)) { await this.context.globalState.update(MODE_KEY, m.mode); this.refreshStatus(); }
       else if (m.type === 'reviewChanges') await this.reviewChanges();
+      else if (m.type === 'runTests') void vscode.commands.executeCommand('mnueron.studio.runTests');
       else if (m.type === 'insert' && typeof m.code === 'string') await insertAtCursor(m.code, this.editor());
       else if (m.type === 'apply' && typeof m.code === 'string') await this.apply(m.code);
       else if (m.type === 'copy' && typeof m.code === 'string') await vscode.env.clipboard.writeText(m.code);
@@ -298,7 +305,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     let codeFiles: string[] = [];
     if (MODES.find((x) => x.id === mode)?.wantsCode && opts.useCode !== false) {
       try {
-        const wc = await gatherWorkspaceContext(text, ed);
+        const wc = await gatherWorkspaceContext(text, ed, vscode.workspace.isTrusted ? this.index : undefined);
         if (wc) {
           content += `\n\n${wc.block}`;
           codeFiles = wc.files;
@@ -387,6 +394,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     <select id="mode" title="Studio mode" aria-label="Mode">${MODES.map((m) => `<option value="${m.id}">${m.label}</option>`).join('')}</select>
     <label title="Send relevant code from this workspace (secrets are filtered)"><input type="checkbox" id="code" checked> Workspace code</label>
     <label class="grow"><input type="checkbox" id="sel"> Include selection</label>
+    <button id="tests" title="Run this project's tests; failures can go to Debug">Run tests</button>
     <button id="model" title="Choose model">Model</button>
     <button id="new" title="Start a new chat">New</button>
     <button id="send" class="primary">Send</button>
@@ -405,6 +413,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); go(); } });
   document.getElementById('new').onclick = () => vscode.postMessage({ type: 'new' });
   document.getElementById('model').onclick = () => vscode.postMessage({ type: 'model' });
+  document.getElementById('tests').onclick = () => vscode.postMessage({ type: 'runTests' });
   log.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-act]'); if (!b) return;
     if (b.dataset.act === 'signin') { vscode.postMessage({ type: 'signin' }); return; }
@@ -518,6 +527,7 @@ export function registerStudio(context: vscode.ExtensionContext): StudioViewProv
     }),
     vscode.commands.registerCommand('mnueron.studio.newChat', () => provider.reset()),
     vscode.commands.registerCommand('mnueron.studio.showLog', () => out.show()),
+    vscode.commands.registerCommand('mnueron.studio.runTests', () => runProjectTests(provider)),
     vscode.commands.registerCommand('mnueron.studio.openChat', async () => {
       const r = await api<{ available: boolean; conversations: { id: string; title: string; client: string; updatedAt: string; messageCount: number }[] }>('/api/studio/conversations?limit=50');
       if (!r.ok) { void vscode.window.showErrorMessage(`mnueron: ${r.error}`); return; }
@@ -540,4 +550,54 @@ export function registerStudio(context: vscode.ExtensionContext): StudioViewProv
     }),
   );
   return provider;
+}
+
+const testOut = vscode.window.createOutputChannel('Mnueron Tests');
+
+/**
+ * Run the project's tests after the developer confirms the exact command,
+ * then offer to send the failures to Studio's Debug mode. Never runs without
+ * a yes, and only in trusted workspaces.
+ */
+async function runProjectTests(provider: StudioViewProvider): Promise<void> {
+  const folder = vscode.workspace.workspaceFolders?.[0];
+  if (!folder) { void vscode.window.showWarningMessage('mnueron: open a project folder first.'); return; }
+  if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage('mnueron: trust this workspace before running its tests.'); return; }
+  const files: Record<string, string | undefined> = {};
+  for (const name of DETECT_FILES) {
+    try {
+      const bytes = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(folder.uri, name));
+      files[name] = name === 'package.json' || name === 'pyproject.toml' ? new TextDecoder().decode(bytes) : '';
+    } catch { /* not there */ }
+  }
+  const found = detectTestCommand(files);
+  let command = found?.command;
+  if (!command) {
+    command = await vscode.window.showInputBox({ prompt: `No test command found in ${folder.name}. Which command runs its tests?`, placeHolder: 'e.g. npm test' });
+    if (!command) return;
+  }
+  const choice = await vscode.window.showWarningMessage(`Run "${command}" in ${folder.name}?`, { modal: true, detail: 'It runs on this computer with your permissions, in the project folder.' }, 'Run', 'Edit command');
+  if (choice === 'Edit command') {
+    command = await vscode.window.showInputBox({ prompt: 'Command to run the tests', value: command });
+    if (!command) return;
+  } else if (choice !== 'Run') return;
+
+  testOut.clear();
+  testOut.show(true);
+  testOut.appendLine(`$ ${command}   (in ${folder.uri.fsPath})`);
+  const ac = new AbortController();
+  const run = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: `Running ${command}…`, cancellable: true },
+    (_p, token) => { token.onCancellationRequested(() => ac.abort()); return runTests(command!, folder.uri.fsPath, { onOutput: (c) => testOut.append(c), signal: ac.signal }); },
+  );
+  const secs = (run.ms / 1000).toFixed(1);
+  testOut.appendLine(`\n[exit ${run.exitCode ?? 'killed'}${run.timedOut ? ', timed out' : ''} after ${secs}s]`);
+  log(`tests: "${command}" exit ${run.exitCode} in ${secs}s`);
+  if (run.exitCode === 0) { void vscode.window.showInformationMessage(`mnueron: tests passed (${secs}s).`); return; }
+  const summary = failureSummary(run.output);
+  const pick = await vscode.window.showErrorMessage(`mnueron: tests failed${run.timedOut ? ' (timed out)' : ''}. Ask Studio to find the cause?`, 'Ask Studio to fix', 'Show output');
+  if (pick === 'Show output') { testOut.show(); return; }
+  if (pick !== 'Ask Studio to fix') return;
+  provider.openPanel();
+  await provider.send(`These tests failed when I ran \`${command}\`. Find the root cause and fix it; keep the fix small.\n\nTest output (failures):\n\`\`\`text\n${summary}\n\`\`\``, false, { mode: 'debug' });
 }

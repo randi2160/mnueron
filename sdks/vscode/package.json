@@ -110,6 +110,11 @@
         "command": "mnueron.studio.openChat",
         "title": "mnueron: Open saved Studio chat",
         "icon": "$(history)"
+      },
+      {
+        "command": "mnueron.studio.runTests",
+        "title": "mnueron: Run tests (send failures to Studio)",
+        "icon": "$(beaker)"
       }
     ],
     "keybindings": [
@@ -202,6 +207,10 @@
         {
           "command": "mnueron.studio.openChat",
           "group": "2@2"
+        },
+        {
+          "command": "mnueron.studio.runTests",
+          "group": "2@3"
         }
       ],
       "editor/title": [
@@ -300,7 +309,7 @@
     "watch": "tsc -p tsconfig.json --watch",
     "vscode:prepublish": "npm run build",
     "package": "vsce package",
-    "test:studio": "node test/studio-panel.test.cjs ./dist && node test/studio-devmode.test.cjs ./dist && node test/studio-conversations.test.cjs ./dist && node test/studio-runtime.test.cjs ./dist"
+    "test:studio": "node test/studio-panel.test.cjs ./dist && node test/studio-devmode.test.cjs ./dist && node test/studio-conversations.test.cjs ./dist && node test/studio-runtime.test.cjs ./dist && node test/studio-tests-index.test.cjs ./dist"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

@@ -11,6 +11,7 @@
  */
 import * as vscode from 'vscode';
 
+import { CODE_GLOB, EXCLUDE_GLOB, type RepoIndex } from './repo-index.js';
 import { isSecretPath, redactSecrets } from './secrets.js';
 
 export interface WorkspaceContext {
@@ -21,8 +22,6 @@ export interface WorkspaceContext {
 
 export const LIMITS = { totalChars: 24_000, activeChars: 12_000, relatedFiles: 4, relatedChars: 3_000, scanFiles: 400, maxFileBytes: 200_000 };
 
-const CODE_GLOB = '**/*.{ts,tsx,js,jsx,mjs,cjs,py,go,rs,java,kt,cs,rb,php,swift,sql,md,json,yml,yaml,toml,sh,ps1,css,scss,html,vue,svelte}';
-const EXCLUDE_GLOB = '**/{node_modules,.git,dist,build,out,.next,coverage,.venv,venv,__pycache__,target,vendor,.turbo}/**';
 
 const STOP = new Set('this that with from have what when where which should could would there their about into code file files function class make add fix test tests write explain why how does please using'.split(' '));
 
@@ -60,7 +59,7 @@ function fence(path: string, lang: string, text: string): string {
   return `\`\`\`${lang} file=${path}\n${safe}\n\`\`\``;
 }
 
-export async function gatherWorkspaceContext(query: string, editor: vscode.TextEditor | undefined): Promise<WorkspaceContext | null> {
+export async function gatherWorkspaceContext(query: string, editor: vscode.TextEditor | undefined, index?: RepoIndex): Promise<WorkspaceContext | null> {
   if (!vscode.workspace.isTrusted || !vscode.workspace.workspaceFolders?.length) return null;
   const parts: string[] = [];
   const files: string[] = [];
@@ -101,7 +100,18 @@ export async function gatherWorkspaceContext(query: string, editor: vscode.TextE
 
   // 2. Related files: the question's identifiers, matched in path and content.
   const terms = searchTerms(query);
-  if (terms.length > 0) {
+  if (terms.length > 0 && index) {
+    // The repository index ranks files by path, defined symbols and text.
+    const root = vscode.workspace.workspaceFolders[0].uri;
+    for (const hit of await index.search(terms, LIMITS.relatedFiles * 2, files)) {
+      if (files.length > LIMITS.relatedFiles) break;
+      let text: string;
+      try { text = new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.joinPath(root, ...hit.path.split('/')))); } catch { continue; }
+      const lang = hit.path.split('.').pop() ?? '';
+      const whole = text.length <= LIMITS.relatedChars;
+      if (!add(hit.path, lang, whole ? text : excerpt(text, terms, LIMITS.relatedChars), whole ? `Related file ${hit.path} (complete):` : `Related file ${hit.path} (excerpt):`)) break;
+    }
+  } else if (terms.length > 0) {
     const uris = await vscode.workspace.findFiles(CODE_GLOB, EXCLUDE_GLOB, LIMITS.scanFiles);
     const scored: { uri: vscode.Uri; path: string; score: number; text: string }[] = [];
     for (const uri of uris) {

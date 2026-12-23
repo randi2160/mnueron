@@ -21,6 +21,8 @@ type Msg = { role: 'user' | 'assistant'; content: string };
 const MODEL_KEY = 'mnueron.studio.model';
 const MAX_HISTORY = 20;
 const MAX_SELECTION_CHARS = 12_000;
+const out = vscode.window.createOutputChannel('Mnueron Studio');
+const log = (m: string) => out.appendLine(`${new Date().toISOString()}  ${m}`);
 
 function cfg() {
   const c = vscode.workspace.getConfiguration('mnueron');
@@ -52,7 +54,7 @@ export function renderAnswer(text: string): string {
       html += parts[i].split(/\n{2,}/).filter((p) => p.trim()).map((p) => `<p>${esc(p).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>')}</p>`).join('');
     } else if (i % 3 === 2) {
       const lang = esc(parts[i - 1] || '');
-      html += `<div class="code"><div class="bar"><span>${lang}</span><button data-act="insert">Insert</button><button data-act="copy">Copy</button></div><pre><code>${esc(parts[i])}</code></pre></div>`;
+      html += `<div class="code"><div class="bar"><span>${lang}</span><button data-act="apply" title="Preview as a diff, then apply">Apply</button><button data-act="insert">Insert</button><button data-act="copy">Copy</button></div><pre><code>${esc(parts[i])}</code></pre></div>`;
     }
   }
   return html;
@@ -61,25 +63,84 @@ export function renderAnswer(text: string): string {
 export class StudioViewProvider implements vscode.WebviewViewProvider {
   public static readonly viewType = 'mnueron.studio';
   private view?: vscode.WebviewView;
+  private panel?: vscode.WebviewPanel;
+  private lastEditor?: vscode.TextEditor;
+  /** Where the code sent with the last question came from: "Apply" targets it. */
+  private target?: { uri: vscode.Uri; range: vscode.Range; file: string };
   private history: Msg[] = [];
   private busy = false;
 
-  constructor(private readonly context: vscode.ExtensionContext) {}
+  constructor(private readonly context: vscode.ExtensionContext) {
+    this.lastEditor = vscode.window.activeTextEditor;
+    context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor((e) => { if (e) this.lastEditor = e; }));
+  }
+
+  /** The text editor the developer is working in (webviews take focus away from it). */
+  editor(): vscode.TextEditor | undefined {
+    return vscode.window.activeTextEditor ?? this.lastEditor;
+  }
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
-    view.webview.options = { enableScripts: true };
-    view.webview.html = this.html();
-    view.webview.onDidReceiveMessage(async (m) => {
+    this.attach(view.webview);
+    this.context.subscriptions.push(onDidChangeToken(() => this.post({ type: 'status', text: this.statusText() })));
+    this.post({ type: 'status', text: this.statusText() });
+  }
+
+  /** Developer mode: Studio as a full editor tab beside the code. */
+  openPanel(): void {
+    if (this.panel) { this.panel.reveal(vscode.ViewColumn.Beside, true); return; }
+    this.panel = vscode.window.createWebviewPanel('mnueron.studioPanel', 'Mnueron Studio', { viewColumn: vscode.ViewColumn.Beside, preserveFocus: true }, { enableScripts: true, retainContextWhenHidden: true });
+    this.attach(this.panel.webview);
+    this.panel.onDidDispose(() => { this.panel = undefined; }, undefined, this.context.subscriptions);
+    const wv = this.panel.webview;
+    void wv.postMessage({ type: 'status', text: this.statusText() });
+    for (const h of this.history) void wv.postMessage(h.role === 'user' ? { type: 'user', text: h.content.split('\n\nSelected code from')[0], withSelection: h.content.includes('\n\nSelected code from') } : { type: 'assistant', html: renderAnswer(h.content), meta: '' });
+  }
+
+  private attach(webview: vscode.Webview): void {
+    webview.options = { enableScripts: true };
+    webview.html = this.html();
+    webview.onDidReceiveMessage(async (m) => {
+      if (m.type === 'send') log('message received from panel');
       if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true);
-      else if (m.type === 'insert' && typeof m.code === 'string') await insertAtCursor(m.code);
+      else if (m.type === 'insert' && typeof m.code === 'string') await insertAtCursor(m.code, this.editor());
+      else if (m.type === 'apply' && typeof m.code === 'string') await this.apply(m.code);
       else if (m.type === 'copy' && typeof m.code === 'string') await vscode.env.clipboard.writeText(m.code);
       else if (m.type === 'new') this.reset();
       else if (m.type === 'signin') void vscode.commands.executeCommand('mnueron.signIn');
       else if (m.type === 'model') void vscode.commands.executeCommand('mnueron.studio.pickModel');
     }, undefined, this.context.subscriptions);
-    this.context.subscriptions.push(onDidChangeToken(() => this.post({ type: 'status', text: this.statusText() })));
-    this.post({ type: 'status', text: this.statusText() });
+  }
+
+  /** Show Studio's code as a diff against the target (or cursor), then apply only on the user's yes. */
+  async apply(code: string): Promise<void> {
+    const t = this.target;
+    let uri: vscode.Uri, range: vscode.Range, file: string;
+    if (t) ({ uri, range, file } = t);
+    else {
+      const ed = this.editor();
+      if (!ed) { void vscode.window.showWarningMessage('mnueron: open the file to change first, or use Copy.'); return; }
+      uri = ed.document.uri; range = ed.selection; file = vscode.workspace.asRelativePath(uri);
+    }
+    const doc = await vscode.workspace.openTextDocument(uri);
+    const before = doc.getText();
+    const proposed = before.slice(0, doc.offsetAt(range.start)) + code + before.slice(doc.offsetAt(range.end));
+    const key = `${Date.now()}`;
+    proposals.set(key, proposed);
+    const right = vscode.Uri.from({ scheme: PROPOSED_SCHEME, path: '/' + file, query: key });
+    await vscode.commands.executeCommand('vscode.diff', uri, right, `${file} ↔ Studio's change`, { preview: true, viewColumn: vscode.ViewColumn.One });
+    const pick = await vscode.window.showInformationMessage(`Apply Studio's change to ${file}?`, { modal: false }, 'Apply', 'Discard');
+    proposals.delete(key);
+    if (pick !== 'Apply') return;
+    if (doc.getText() !== before) { void vscode.window.showWarningMessage(`mnueron: ${file} changed while you were reviewing. Ask again or use Copy.`); return; }
+    const edit = new vscode.WorkspaceEdit();
+    edit.replace(uri, range, code);
+    if (await vscode.workspace.applyEdit(edit)) {
+      log(`applied Studio change to ${file}`);
+      this.target = undefined;
+      await vscode.window.showTextDocument(uri, { viewColumn: vscode.ViewColumn.One });
+    }
   }
 
   refreshStatus(): void {
@@ -99,15 +160,17 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
 
   private post(m: unknown): void {
     void this.view?.webview.postMessage(m);
+    void this.panel?.webview.postMessage(m);
   }
 
   async send(text: string, withSelection: boolean): Promise<void> {
     if (this.busy || !text.trim()) return;
-    if (cfg().mode !== 'hosted') { this.post({ type: 'error', text: "Studio needs hosted mode. Set 'mnueron.mode' to hosted in Settings." }); return; }
+    if (cfg().mode !== 'hosted') { const m = "Studio needs hosted mode. Set 'mnueron.mode' to hosted in Settings."; this.post({ type: 'error', text: m }); void vscode.window.showWarningMessage(`Mnueron: ${m}`); return; }
     let content = text.trim();
     let task: 'chat' | 'code' = 'chat';
-    const ed = vscode.window.activeTextEditor;
+    const ed = this.editor();
     if (withSelection && ed && !ed.selection.isEmpty) {
+      this.target = { uri: ed.document.uri, range: ed.selection, file: vscode.workspace.asRelativePath(ed.document.uri) };
       const sel = ed.document.getText(ed.selection).slice(0, MAX_SELECTION_CHARS);
       const file = vscode.workspace.asRelativePath(ed.document.uri);
       content += `\n\nSelected code from ${file} (${ed.document.languageId}):\n\`\`\`${ed.document.languageId}\n${sel}\n\`\`\``;
@@ -118,6 +181,9 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     this.busy = true;
     this.post({ type: 'user', text: text.trim(), withSelection: task === 'code' });
     this.post({ type: 'busy', on: true });
+    log(`sending (${task}) to ${cfg().hostedUrl}/api/studio/chat`);
+    let done!: () => void;
+    void vscode.window.withProgress({ location: { viewId: StudioViewProvider.viewType }, title: 'Studio is thinking…' }, () => new Promise<void>((res) => { done = res; }));
     try {
       const model = this.context.globalState.get<string>(MODEL_KEY) || undefined;
       const repo = vscode.workspace.workspaceFolders?.[0]?.name;
@@ -126,15 +192,24 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
         body: JSON.stringify({ request_id: randomUUID(), messages: this.history, task, model, repository: repo, client: 'vscode' }),
       });
       if (!r.ok) {
+        log(`chat failed: HTTP ${r.status} ${r.error}${r.why?.length ? ' | why: ' + r.why.join('; ') : ''}`);
+        void vscode.window.showErrorMessage(`Mnueron Studio: ${r.error}`, 'Show log').then((c) => c && out.show());
         this.history.pop();
         this.post({ type: 'error', text: r.error + (r.why?.length ? ` Why: ${r.why.join('; ')}.` : ''), signIn: r.status === 401 });
         return;
       }
+      log(`answer from ${r.data.model.provider}/${r.data.model.modelId}, ${r.data.context.used} notes, ${r.data.costMicros} micros`);
       this.history.push({ role: 'assistant', content: r.data.text });
       const cost = r.data.costMicros / 1e6;
       const meta = `${r.data.model.provider}/${r.data.model.modelId} · $${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}${r.data.billing === 'byok' ? ' on your OpenAI account' : ''} · ${r.data.context.used} notes`;
       this.post({ type: 'assistant', html: renderAnswer(r.data.text), meta });
+    } catch (e) {
+      log(`chat error: ${(e as Error).message}`);
+      this.history.pop();
+      this.post({ type: 'error', text: `Studio failed: ${(e as Error).message}` });
+      void vscode.window.showErrorMessage(`Mnueron Studio: ${(e as Error).message}`);
     } finally {
+      done?.();
       this.busy = false;
       this.post({ type: 'busy', on: false });
     }
@@ -145,8 +220,9 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     return /* html */ `<!DOCTYPE html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
 <style>
-  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 0 8px; display: flex; flex-direction: column; height: 100vh; margin: 0; }
-  #log { flex: 1; overflow-y: auto; padding: 8px 0; }
+  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 0 8px; display: flex; flex-direction: column; height: 100vh; min-height: 220px; margin: 0; overflow-x: hidden; box-sizing: border-box; }
+  * { box-sizing: border-box; }
+  #log { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 0; min-height: 40px; overflow-wrap: anywhere; }
   .u { background: var(--vscode-input-background); border-radius: 6px; padding: 6px 8px; margin: 8px 0 4px; white-space: pre-wrap; }
   .a { padding: 2px 0 6px; } .a p { margin: 6px 0; }
   .meta { font-size: 11px; opacity: .7; margin-bottom: 8px; }
@@ -156,9 +232,9 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   .bar span { flex: 1; opacity: .7; } pre { margin: 0; padding: 6px; overflow-x: auto; }
   button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: 0; border-radius: 3px; padding: 2px 8px; cursor: pointer; }
   button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
-  #composer { border-top: 1px solid var(--vscode-panel-border); padding: 6px 0 8px; }
-  textarea { width: 100%; box-sizing: border-box; resize: vertical; min-height: 54px; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); border-radius: 4px; padding: 6px; font-family: inherit; }
-  .row { display: flex; gap: 6px; align-items: center; margin-top: 4px; font-size: 11px; } .row .grow { flex: 1; }
+  #composer { border-top: 1px solid var(--vscode-panel-border); padding: 6px 0 8px; flex-shrink: 0; }
+  textarea { width: 100%; box-sizing: border-box; resize: none; min-height: 44px; max-height: 40vh; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); border-radius: 4px; padding: 6px; font-family: inherit; }
+  .row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 4px; font-size: 11px; } .row .grow { flex: 1 1 100%; } .row button { flex: 1 1 auto; }
   #status { font-size: 11px; opacity: .8; padding-top: 6px; }
 </style></head><body>
 <div id="status"></div>
@@ -202,8 +278,10 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   }
 }
 
-async function insertAtCursor(code: string): Promise<void> {
-  const ed = vscode.window.activeTextEditor;
+const PROPOSED_SCHEME = 'mnueron-proposed';
+const proposals = new Map<string, string>();
+
+async function insertAtCursor(code: string, ed = vscode.window.activeTextEditor): Promise<void> {
   if (!ed) { await vscode.env.clipboard.writeText(code); void vscode.window.showInformationMessage('mnueron: no open editor, so the code was copied instead.'); return; }
   await ed.edit((b) => (ed.selection.isEmpty ? b.insert(ed.selection.active, code) : b.replace(ed.selection, code)));
 }
@@ -212,6 +290,32 @@ async function insertAtCursor(code: string): Promise<void> {
 export function registerStudio(context: vscode.ExtensionContext): StudioViewProvider {
   const provider = new StudioViewProvider(context);
   context.subscriptions.push(vscode.window.registerWebviewViewProvider(StudioViewProvider.viewType, provider, { webviewOptions: { retainContextWhenHidden: true } }));
+  context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(PROPOSED_SCHEME, { provideTextDocumentContent: (u) => proposals.get(u.query) ?? '' }));
+
+  const needsSelection = (): boolean => {
+    const ed = provider.editor();
+    if (ed && !ed.selection.isEmpty) return true;
+    void vscode.window.showWarningMessage('mnueron: select some code first.');
+    return false;
+  };
+  const action = (prompt: string) => async () => {
+    if (!needsSelection()) return;
+    provider.openPanel();
+    await provider.send(prompt, true);
+  };
+  context.subscriptions.push(
+    vscode.commands.registerCommand('mnueron.studio.open', () => provider.openPanel()),
+    vscode.commands.registerCommand('mnueron.studio.explain', action('Explain what this code does, step by step, and point out anything risky or wrong.')),
+    vscode.commands.registerCommand('mnueron.studio.fix', action('Find and fix bugs in this code. Explain each fix briefly, then give the full corrected code in one code block that can replace the selection.')),
+    vscode.commands.registerCommand('mnueron.studio.tests', action("Write unit tests for this code. Match the project's existing test style if you know it, and say which file they should go in.")),
+    vscode.commands.registerCommand('mnueron.studio.ask', async () => {
+      const ed = provider.editor();
+      const q = await vscode.window.showInputBox({ prompt: ed && !ed.selection.isEmpty ? 'Ask Studio about the selected code' : 'Ask Studio', placeHolder: 'e.g. how should this handle a missing org?' });
+      if (!q) return;
+      provider.openPanel();
+      await provider.send(q, !!ed && !ed.selection.isEmpty);
+    }),
+  );
 
   const item = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 99);
   item.command = 'mnueron.studio.pickModel';
@@ -237,6 +341,7 @@ export function registerStudio(context: vscode.ExtensionContext): StudioViewProv
       provider.refreshStatus();
     }),
     vscode.commands.registerCommand('mnueron.studio.newChat', () => provider.reset()),
+    vscode.commands.registerCommand('mnueron.studio.showLog', () => out.show()),
     vscode.commands.registerCommand('mnueron.studio.usage', async () => {
       const r = await api<{ period: { end: string }; totals: { spentMicros: number; budgetMicros: number; usedPct: number; byokRequests?: number; byokCostMicros?: number } }>('/api/studio/usage');
       if (!r.ok) { void vscode.window.showErrorMessage(`mnueron: ${r.error}`); return; }

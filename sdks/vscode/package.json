@@ -76,6 +76,35 @@
       {
         "command": "mnueron.studio.usage",
         "title": "mnueron: Studio usage"
+      },
+      {
+        "command": "mnueron.studio.showLog",
+        "title": "mnueron: Show Studio log"
+      },
+      {
+        "command": "mnueron.studio.open",
+        "title": "mnueron: Open Studio (developer mode)",
+        "icon": "$(sparkle)"
+      },
+      {
+        "command": "mnueron.studio.ask",
+        "title": "Ask Studio…",
+        "category": "mnueron"
+      },
+      {
+        "command": "mnueron.studio.explain",
+        "title": "Explain with Studio",
+        "category": "mnueron"
+      },
+      {
+        "command": "mnueron.studio.fix",
+        "title": "Fix with Studio",
+        "category": "mnueron"
+      },
+      {
+        "command": "mnueron.studio.tests",
+        "title": "Write tests with Studio",
+        "category": "mnueron"
       }
     ],
     "keybindings": [
@@ -89,6 +118,17 @@
         "command": "mnueron.recall",
         "key": "ctrl+shift+r",
         "mac": "cmd+shift+r"
+      },
+      {
+        "command": "mnueron.studio.open",
+        "key": "ctrl+alt+m",
+        "mac": "cmd+alt+m"
+      },
+      {
+        "command": "mnueron.studio.ask",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorTextFocus"
       }
     ],
     "menus": {
@@ -97,6 +137,10 @@
           "command": "mnueron.saveSelection",
           "when": "editorHasSelection",
           "group": "9_mnueron"
+        },
+        {
+          "submenu": "mnueron.studio.menu",
+          "group": "navigation@9"
         }
       ],
       "view/title": [
@@ -114,6 +158,42 @@
           "command": "mnueron.studio.newChat",
           "when": "view == mnueron.studio",
           "group": "navigation"
+        },
+        {
+          "command": "mnueron.studio.open",
+          "when": "view == mnueron.studio",
+          "group": "navigation@0"
+        }
+      ],
+      "mnueron.studio.menu": [
+        {
+          "command": "mnueron.studio.ask",
+          "group": "1@1"
+        },
+        {
+          "command": "mnueron.studio.explain",
+          "when": "editorHasSelection",
+          "group": "1@2"
+        },
+        {
+          "command": "mnueron.studio.fix",
+          "when": "editorHasSelection",
+          "group": "1@3"
+        },
+        {
+          "command": "mnueron.studio.tests",
+          "when": "editorHasSelection",
+          "group": "1@4"
+        },
+        {
+          "command": "mnueron.studio.open",
+          "group": "2@1"
+        }
+      ],
+      "editor/title": [
+        {
+          "command": "mnueron.studio.open",
+          "group": "navigation@99"
         }
       ]
     },
@@ -193,7 +273,13 @@
           "description": "Minimum confidence (0-1) a memory must score to appear in the Suggestions pane. Lower = more cards but noisier; higher = fewer but more confident. Server default is 0.75; this ships at 0.5 so the pane surfaces matches that the default would filter out."
         }
       }
-    }
+    },
+    "submenus": [
+      {
+        "id": "mnueron.studio.menu",
+        "label": "Mnueron Studio"
+      }
+    ]
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

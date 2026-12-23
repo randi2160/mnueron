@@ -25,3 +25,7 @@ node_modules/**
 .DS_Store
 Thumbs.db
 *.vsix
+
+# Test results / benchmark output
+results-*
+*.txt.bak

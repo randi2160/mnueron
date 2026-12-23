@@ -29,6 +29,18 @@ mnueron is the *memory*, not the AI.
 - **Ambient context** (optional): when you open a file, mnueron quietly
   searches for related memories and shows a count in the status bar.
 
+## Mnueron Studio (new in 0.2.0)
+
+Chat inside VS Code that uses your Mnueron memory as context. It runs on the same Studio backend as the web app, so the same allowance, billing and own-key settings apply.
+
+- **Studio panel** (Mnueron sidebar → Studio): ask questions; answers draw on your saved memories, runbooks and decisions.
+- **Include selection**: send the code you've selected, with its file name and language.
+- **Insert / Copy** on every code block in an answer.
+- **Model picker** in the status bar (`Studio: Auto`): Auto, or a specific model available to your workspace.
+- **`mnueron: Studio usage`**: this period's spend and allowance, with a link to the full report.
+
+Studio needs **hosted mode** (`mnueron.mode` = `hosted`), **`mnueron: Sign in`** with your API token, and Studio enabled on your workspace (see Mnueron → Studio on the web). Your token is stored in VS Code's secure storage and never sent to the chat panel itself.
+
 ## Setup
 
 ### Local mode (free, no account)

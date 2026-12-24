@@ -25,7 +25,7 @@ export function panelHtml(o: { nonce: string; mode: string; modes: readonly { id
 <section id="start"><img class="logo" src="${logo}" alt=""><h1>What would you like to do?</h1><div id="quick">
 <button data-mode="investigate">${I.search} Investigate my code</button><button data-mode="cowork">${I.code} Fix or change code</button><button data-mode="fix">${I.bug} Fix until tests pass</button><button data-do="history">${I.history} Continue a chat</button><button data-mode="image">${I.image} Generate an image</button></div></section>
 <div id="log" aria-live="polite" hidden></div>
-<div id="composer"><div id="thumbs"></div><textarea id="q" rows="2" aria-label="Message"></textarea>
+<div id="composer"><button id="saveChat" class="pick" hidden>Save visible conversation to runbook</button><div id="thumbs"></div><textarea id="q" rows="2" aria-label="Message"></textarea>
 <div class="row"><button id="attach" class="icon" title="Attach images (or paste, or drag them here)" aria-label="Attach images">${I.plus}</button><input type="file" id="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
 <select id="mode" aria-label="Mode" title="Mode">${opts}</select>
 <span id="imgopts" hidden><select id="isize" aria-label="Image shape"><option value="1024x1024">Square</option><option value="1536x1024">Landscape</option><option value="1024x1536">Portrait</option></select> <select id="iquality" aria-label="Image quality"><option value="low">Low (cheapest)</option><option value="medium" selected>Medium</option><option value="high">High (costs most)</option></select></span>

@@ -2,7 +2,7 @@
   "name": "mnueron-vscode",
   "displayName": "mnueron — AI memory",
   "description": "Save, search, and inject memories from mnueron — works alongside Copilot, Cursor, and Cline.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "publisher": "mnueron",
   "engines": {
     "vscode": "^1.85.0"

@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { getToken, onDidChangeToken } from './auth.js';
 import { lineStats, parseChanges, type FileChange } from './runtime/changes.js';
 import { gatherWorkspaceContext } from './runtime/context.js';
-import { investigate, type AgentReply } from './runtime/agent.js';
+import { investigate, workNote, type AgentReply } from './runtime/agent.js';
 import { WorkspaceTools } from './runtime/agent-tools.js';
 import { ConflictError, Fixer, type SavedFile } from './runtime/fixer.js';
 import { esc, markdown } from './runtime/markdown.js';
@@ -63,6 +63,8 @@ export function cleanImages(raw: unknown): PanelImage[] {
 type Msg = { role: 'user' | 'assistant'; content: string };
 const MODEL_KEY = 'mnueron.studio.model';
 const MAX_HISTORY = 20;
+/** The files-looked-at note is for the model, not for the screen. */
+const withoutNote = (t: string) => t.replace(/\n\n\[(?:Files already looked at:|Changes proposed then)[\s\S]*\]$/, '');
 const MAX_SELECTION_CHARS = 12_000;
 const out = vscode.window.createOutputChannel('Mnueron Studio');
 const log = (m: string) => out.appendLine(`${new Date().toISOString()}  ${m}`);
@@ -223,7 +225,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     this.panel.onDidDispose(() => { this.panel = undefined; }, undefined, this.context.subscriptions);
     const wv = this.panel.webview;
     void wv.postMessage(this.state());
-    for (const h of this.history) void wv.postMessage(h.role === 'user' ? { type: 'user', text: h.content.split('\n\nSelected code from')[0], withSelection: h.content.includes('\n\nSelected code from') } : { type: 'assistant', html: renderAnswer(h.content), text: h.content, meta: '' });
+    for (const h of this.history) void wv.postMessage(h.role === 'user' ? { type: 'user', text: h.content.split('\n\nSelected code from')[0], withSelection: h.content.includes('\n\nSelected code from') } : { type: 'assistant', html: renderAnswer(withoutNote(h.content)), text: withoutNote(h.content), meta: '' });
   }
 
   private attach(webview: vscode.Webview): void {
@@ -243,6 +245,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       else if (m.type === 'insert' && typeof m.code === 'string') await insertAtCursor(m.code, this.editor());
       else if (m.type === 'apply' && typeof m.code === 'string') await this.apply(m.code);
       else if (m.type === 'copy' && typeof m.code === 'string') await vscode.env.clipboard.writeText(m.code);
+      else if (m.type === 'saveRunbook' && typeof m.text === 'string') await this.saveRunbook(m.text);
       else if (m.type === 'new') this.reset();
       else if (m.type === 'signin') void vscode.commands.executeCommand('mnueron.signIn');
       else if (m.type === 'history') void vscode.commands.executeCommand('mnueron.studio.openChat');
@@ -250,6 +253,18 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       else if (m.type === 'usage') void vscode.commands.executeCommand('mnueron.studio.usage');
       else if (m.type === 'model') void vscode.commands.executeCommand('mnueron.studio.pickModel');
     }, undefined, this.context.subscriptions);
+  }
+
+  /** Save an answer, or the visible chat, as a runbook for the workspace: one step, unchanged. */
+  async saveRunbook(text: string): Promise<void> {
+    if (!text.trim()) return;
+    const first = ([...this.history].reverse().find((h) => h.role === 'user')?.content ?? text).split('\n')[0].trim().slice(0, 80);
+    const title = (await vscode.window.showInputBox({ title: 'Save to runbook', prompt: 'Runbook title. Everyone in your workspace can read it.', value: first, validateInput: (v) => (!v.trim() ? 'Enter a title.' : v.trim().length > 200 ? 'Use 200 characters or fewer.' : undefined) }))?.trim();
+    if (!title) return;
+    const r = await api<{ id: string }>('/api/procedural', { method: 'POST', body: JSON.stringify({ title, steps: [{ description: text }] }) });
+    if (!r.ok) { log(`runbook not saved: HTTP ${r.status} ${r.error}`); void vscode.window.showErrorMessage(`mnueron: the runbook wasn't saved. ${r.error}`); return; }
+    log(`saved runbook ${r.data.id}`);
+    void vscode.window.showInformationMessage(`mnueron: saved “${title}” to runbooks.`);
   }
 
   /** Load a saved chat into the panel and continue it. */
@@ -542,6 +557,11 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
         onActivity: (label, cost) => { steps.push(label); log(`  ${label}`); this.post({ type: 'activity', text: label }); this.post({ type: 'progress', text: `Working… ${usd(cost)} so far` }); },
       });
       if (!r.ok) {
+        // Keep what it read, so "continue" carries on instead of starting again.
+        if (steps.length) {
+          this.history.push({ role: 'user', content: question }, { role: 'assistant', content: `That task stopped before finishing: ${r.error}${workNote(steps, tools.changes().map((c) => c.path))}` });
+          this.history = this.history.slice(-MAX_HISTORY);
+        }
         log(`${kind} failed: HTTP ${r.status} ${r.error} after ${usd(r.costMicros)}`);
         this.post({ type: 'error', text: `${r.error}${r.costMicros ? ` This task cost ${usd(r.costMicros)}.` : ''}`, signIn: r.status === 401 });
         if (fixer) { if (fixer.runs || fixer.saved().length) report(); }
@@ -550,7 +570,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       }
       if (fixer) await fixer.finish();
       if (r.reply.conversation_id) this.conversationId = r.reply.conversation_id;
-      this.history.push({ role: 'user', content: question }, { role: 'assistant', content: r.reply.text });
+      this.history.push({ role: 'user', content: question }, { role: 'assistant', content: r.reply.text + workNote(steps, tools.changes().map((c) => c.path)) });
       this.history = this.history.slice(-MAX_HISTORY);
       const bits = [`${r.reply.model.provider}/${r.reply.model.modelId}`, `${usd(r.costMicros)}${r.reply.billing === 'byok' ? ' on your OpenAI account' : ''}`, `${tools.filesRead.size} files read`];
       if (tools.masked) bits.push(`${tools.masked} secret values masked`);

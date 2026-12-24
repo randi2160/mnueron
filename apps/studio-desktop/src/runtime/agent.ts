@@ -27,6 +27,17 @@ export type AgentOutcome =
   | { ok: false; status: number; error: string; costMicros: number };
 
 export const MAX_STEPS = 40;
+/** A dropped connection or a server hiccup: worth another try. A refusal (sign-in, plan, limits, switched off) is not. */
+const RETRY_AFTER_MS = [1_000, 4_000];
+const passing = (r: { status: number; detail?: string }) => [0, 500, 502, 503, 504].includes(r.status) && !/reason=(kill_switch|gateway_disabled|global_ceiling|no_compliant_endpoint|misconfigured)/.test(r.detail ?? '');
+const pause = (ms: number, signal: AbortSignal) => new Promise<void>((done) => { const end = () => { clearTimeout(t); signal.removeEventListener('abort', end); done(); }; const t = setTimeout(end, ms); signal.addEventListener('abort', end, { once: true }); });
+
+/** Added to an answer in the history, so a follow-up task doesn't look for the same files again. */
+export function workNote(steps: readonly string[], proposed: readonly string[]): string {
+  const looked = [...new Set(steps.filter((s) => /^Read /.test(s)))].slice(-30).map((s) => `- ${s.replace(/^Read /, '')}`);
+  const bits = [looked.length ? `Files already looked at:\n${looked.join('\n')}` : '', proposed.length ? `Changes proposed then (they may or may not have been saved, so read the file before editing): ${proposed.join(', ')}` : ''].filter(Boolean);
+  return bits.length ? `\n\n[${bits.join('\n')}]` : '';
+}
 
 export async function investigate(o: {
   question: string;
@@ -39,10 +50,13 @@ export async function investigate(o: {
   model?: string;
   /** "cowork" may also propose edits; the default only reads. */
   kind?: 'investigate' | 'cowork' | 'fix';
+  /** Waits before trying a failed step again; tests pass zeros. */
+  retryAfterMs?: readonly number[];
 }): Promise<AgentOutcome> {
   const taskId = randomUUID();
   const messages: Record<string, unknown>[] = [...o.history, { role: 'user', content: o.question }];
-  let cost = 0, steps = 0, cutOff = 0, finish = false;
+  let cost = 0, steps = 0, cutOff = 0, tries = 0, finish = false;
+  const waits = o.retryAfterMs ?? RETRY_AFTER_MS;
   let model = o.model, block: string | undefined;
   let notes: NonNullable<AgentReply['notes']> = [];
   for (;;) {
@@ -55,9 +69,11 @@ export async function investigate(o: {
     });
     if (!r.ok) {
       if (!finish && steps > 0 && r.detail?.includes('reason=task_limit')) { finish = true; continue; }
+      // Everything read so far is still here, so one hiccup doesn't throw the task away.
+      if (passing(r) && tries < waits.length) { o.onActivity('Connection problem, trying again', cost); await pause(waits[tries++], o.signal); continue; }
       return { ok: false, status: r.status, error: r.error, costMicros: cost };
     }
-    steps++;
+    steps++; tries = 0;
     cost += r.data.costMicros;
     if (steps === 1) { block = r.data.contextBlock; notes = r.data.notes ?? []; }
     // Stay on one model: its reasoning can't be handed to another.

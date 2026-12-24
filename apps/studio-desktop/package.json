@@ -1,7 +1,7 @@
 {
   "name": "mnueron-studio-desktop",
   "productName": "Mnueron Studio",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Mnueron Studio for Windows, macOS and Linux: your AI workspace with memory.",
   "main": "dist/main.js",
   "private": true,

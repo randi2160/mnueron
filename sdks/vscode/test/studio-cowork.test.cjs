@@ -18,7 +18,7 @@ const vscode = {
   commands: { registerCommand: () => ({ dispose() {} }), executeCommand: async () => {} }, env: { clipboard: { writeText: async () => {} }, openExternal: () => {} },
 };
 const load = Module._load; Module._load = function (r, ...a) { return r === 'vscode' ? vscode : load.call(this, r, ...a); };
-const { WorkspaceTools } = require(dist + '/runtime/agent-tools.js'); const { investigate, MAX_STEPS } = require(dist + '/runtime/agent.js'); const { markdown } = require(dist + '/runtime/markdown.js'); const { renderAnswer } = require(dist + '/studio.js');
+const { WorkspaceTools } = require(dist + '/runtime/agent-tools.js'); const { investigate, MAX_STEPS, workNote } = require(dist + '/runtime/agent.js'); const { markdown } = require(dist + '/runtime/markdown.js'); const { renderAnswer } = require(dist + '/studio.js');
 const call = (name, a, id = 'c1') => ({ id, name, arguments: typeof a === 'string' ? a : JSON.stringify(a) });
 
 let mode = 'ok'; const bodies = []; let raw = '';
@@ -48,6 +48,15 @@ server.listen(0, async () => {
   let f = forever(1); let r = await run({ step: f }); assert.ok(r.ok && r.limited && r.steps === MAX_STEPS + 1); assert.equal(f.seen.filter(Boolean).length, 1);
   f = forever(300_000); r = await run({ step: f, budgetMicros: 500_000 }); assert.ok(r.ok && r.limited && r.steps === 3, 'cost limit');
   let n = 0; r = await run({ step: async (b) => (b.finish ? { ok: true, data: { text: 'done', model: { modelId: 'm' }, costMicros: 1 } } : ++n > 1 ? { ok: false, status: 409, error: 'limit', detail: 'reason=task_limit' } : { ok: true, data: { text: '', model: { modelId: 'm' }, costMicros: 1, toolCalls: [call('list_files', {})] } }) }); assert.ok(r.ok && r.reply.text === 'done', "the server's limit also ends in an answer");
+
+  // ── A hiccup is tried again with everything read so far; a refusal isn't
+  for (const [status, detail, wantOk, wantCalls] of [[503, undefined, true, 3], [0, undefined, true, 3], [402, 'reason=no_studio_entitlement', false, 2], [503, 'reason=kill_switch', false, 2]]) {
+    let calls = 0; const seen = [];
+    r = await run({ retryAfterMs: [0, 0], step: async (b) => { calls++; seen.push(b); if (calls === 2) return { ok: false, status, error: 'x', detail }; return { ok: true, data: { text: calls > 2 ? 'done' : '', model: { modelId: 'm' }, costMicros: 1, toolCalls: calls > 2 ? undefined : [call('list_files', {})] } }; } });
+    assert.equal(r.ok, wantOk, `${status} ${detail}`); assert.equal(calls, wantCalls); if (wantOk) { assert.equal(seen[2].messages.length, seen[1].messages.length); assert.notEqual(seen[2].request_id, seen[1].request_id); assert.equal(seen[2].task_id, seen[1].task_id); }
+  }
+  let down = 0; r = await run({ retryAfterMs: [0, 0], step: async () => { down++; return { ok: false, status: 502, error: 'down' }; } }); assert.ok(!r.ok && down === 3, 'gives up after two more tries');
+  assert.equal(workNote(['Listed src', 'Read a.ts (lines 1–9 of 9)', 'Read a.ts (lines 1–9 of 9)'], ['b.ts']).split('- a.ts').length, 2); assert.equal(workNote(['Listed src'], []), '');
 
   // ── Through the panel
   const ctx = { extensionUri: '/ext', subscriptions: [], globalState: { get: (k) => state.get(k), update: async (k, v) => { state.set(k, v); } }, secrets: { get: async () => 't', store: async () => {}, delete: async () => {}, onDidChange: () => ({ dispose() {} }) } };

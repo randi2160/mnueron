@@ -6,7 +6,8 @@
   const log = $('log'), q = $('q'), send = $('send'), modeSel = $('mode'), modeOpt = $('mode2'), start = $('start'), drawer = $('drawer');
   const post = (type, extra) => vscode.postMessage(Object.assign({ type }, extra));
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
-  let busy = false, pending = [], waiting = null, live = null, steps = null;
+  let busy = false, pending = [], waiting = null, live = null, steps = null, transcript = [];
+  $('saveChat').onclick = () => post('saveRunbook', { text: transcript.map((m) => m.role + ':\n' + m.text).join('\n\n') });
 
   const PLACEHOLDER = { chat: 'Ask, plan or build anything…', ask: 'What do you want to understand?', plan: 'What should we plan?', build: 'Describe the change to build…', debug: "What's going wrong?", refactor: 'What should be cleaner?', review: 'What should I review?', test: 'What needs tests?', investigate: 'What should I find out in this project?', cowork: 'What should I fix, change or translate?', fix: 'What should work when I finish? For example: fix the failing tests', image: 'Describe the image…' };
   const HINT = {
@@ -105,6 +106,7 @@
     state(m) { $('project').textContent = $('project2').textContent = m.project; $('model').textContent = m.model; $('notice').textContent = m.notice; if (m.notice && m.signIn) { const b = el('button', 'primary', 'Sign in'); b.onclick = () => post('signin'); b.style.marginLeft = '8px'; $('notice').appendChild(b); } paintMode(m.mode); },
     mode(m) { paintMode(m.mode); q.focus(); },
     user(m) {
+      transcript.push({ role: 'User', text: m.text }); $('saveChat').hidden = false;
       const d = el('div', 'u', m.text), bits = [];
       if (m.mode && m.mode !== 'chat') bits.push(m.mode);
       if (m.withSelection) bits.push('with selection');
@@ -116,7 +118,11 @@
     assistant(m) {
       clearLive();
       const d = el('div', 'a'); d.innerHTML = m.html; // escaped and built by the extension
-      if (m.text) { const b = el('button', 'copyall', 'Copy answer'); b.onclick = () => { post('copy', { code: m.text }); b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy answer'; }, 1200); }; d.appendChild(b); }
+      if (m.text) {
+        transcript.push({ role: 'Assistant', text: m.text }); $('saveChat').hidden = false;
+        const b = el('button', 'copyall', 'Copy answer'); b.onclick = () => { post('copy', { code: m.text }); b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy answer'; }, 1200); }; d.appendChild(b);
+        const save = el('button', 'copyall', 'Save answer to runbook'); save.onclick = () => post('saveRunbook', { text: m.text }); d.appendChild(save);
+      }
       if (m.meta) d.appendChild(el('div', 'meta', m.meta));
       if (m.steps && m.steps.length) { const s = el('details', 'notes'); s.appendChild(el('summary', '', 'What it looked at (' + m.steps.length + ')')); for (const x of m.steps) s.appendChild(el('div', '', x)); d.appendChild(s); }
       if (Array.isArray(m.notes) && m.notes.length) d.appendChild(notesBlock(m.notes));
@@ -139,7 +145,7 @@
       $('arrow').toggleAttribute('hidden', m.on); $('stopicon').toggleAttribute('hidden', !m.on);
       if (m.on) { clearLive(); waiting = add(el('div', 'wait', 'Searching memory…'), true); } else { clearLive(); steps = null; }
     },
-    clear() { log.textContent = ''; steps = null; clearLive(); log.hidden = true; start.hidden = false; },
+    clear() { log.textContent = ''; transcript = []; $('saveChat').hidden = true; steps = null; clearLive(); log.hidden = true; start.hidden = false; },
     changes(m) {
       const d = el('div', 'meta');
       if (m.files.length) { const b = el('button', 'primary', 'Review ' + m.files.length + ' file change' + (m.files.length === 1 ? '' : 's') + ': ' + m.files.slice(0, 3).join(', ') + (m.files.length > 3 ? '…' : '')); b.onclick = () => post('reviewChanges'); d.appendChild(b); }

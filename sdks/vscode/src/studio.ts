@@ -18,8 +18,12 @@ import { randomUUID } from 'node:crypto';
 import { getToken, onDidChangeToken } from './auth.js';
 import { lineStats, parseChanges, type FileChange } from './runtime/changes.js';
 import { gatherWorkspaceContext } from './runtime/context.js';
+import { investigate, type AgentReply } from './runtime/agent.js';
+import { WorkspaceTools } from './runtime/agent-tools.js';
+import { esc, markdown } from './runtime/markdown.js';
+import { panelHtml } from './runtime/panel-html.js';
 import { isSvgBlock, svgDataUrl } from './runtime/visuals.js';
-import { RepoIndex } from './runtime/repo-index.js';
+import { CODE_GLOB, EXCLUDE_GLOB, RepoIndex } from './runtime/repo-index.js';
 import { DETECT_FILES, detectTestCommand, failureSummary, runTests } from './runtime/tests.js';
 
 /** Studio modes (mirrors /api/studio/modes; the server holds the instructions). */
@@ -32,6 +36,8 @@ export const MODES = [
   { id: 'refactor', label: 'Refactor', wantsCode: true },
   { id: 'review', label: 'Review', wantsCode: true },
   { id: 'test', label: 'Test', wantsCode: true },
+  // Looks through the project by itself with read-only tools (/api/studio/agent).
+  { id: 'investigate', label: 'Investigate', wantsCode: false },
   // Makes a picture with the workspace's own OpenAI key (/api/studio/images), not a chat answer.
   { id: 'image', label: 'Image', wantsCode: false },
 ] as const;
@@ -62,6 +68,8 @@ function cfg() {
   return {
     mode: c.get<'local' | 'hosted'>('mode', 'local'),
     hostedUrl: c.get<string>('hostedUrl', 'https://www.mnueron.com').replace(/\/$/, ''),
+    /** Most one co-work task may cost, in dollars. */
+    taskBudgetUsd: Math.min(5, Math.max(0.05, Number(c.get<number>('studio.taskBudgetUsd', 0.5)) || 0.5)),
     /** Studio's project = the extension's active namespace; "default" means all projects. */
     project: ns && ns !== 'default' ? ns : null,
   };
@@ -135,25 +143,24 @@ export async function apiStream<T>(path: string, body: Record<string, unknown>, 
   return final ?? { ok: false, status: 0, error: 'The answer was cut off before it finished.' };
 }
 
-/** Markdown-ish answer → safe HTML with code blocks that can be inserted. Pure. */
+/** An answer → safe HTML: formatted text, and code blocks that can be applied, inserted or copied. Pure. */
 export function renderAnswer(text: string): string {
-  const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   // Groups per block: language, optional file= path, code.
   const parts = text.split(/```([\w+#.-]*)(?:[ \t]+file=("[^"\n]+"|'[^'\n]+'|\S+))?[^\n]*\n([\s\S]*?)```/g);
   let html = '';
   for (let i = 0; i < parts.length; i++) {
-    if (i % 4 === 0) {
-      html += parts[i].split(/\n{2,}/).filter((p) => p.trim()).map((p) => `<p>${esc(p).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/\n/g, '<br>')}</p>`).join('');
-    } else if (i % 4 === 3) {
+    if (i % 4 === 0) html += markdown(parts[i]);
+    else if (i % 4 === 3) {
+      // A block inside a list item is indented with it: drop that indent so copied code is right.
+      const indent = /(?:^|\n)([ \t]+)$/.exec(parts[i - 3])?.[1] ?? '';
+      const code = indent ? parts[i].split('\n').map((l) => (l.startsWith(indent) ? l.slice(indent.length) : l.trimStart())).join('\n') : parts[i];
       const file = (parts[i - 1] || '').replace(/^["']|["']$/g, '');
       const lang = esc(file ? `${parts[i - 2] || ''} · ${file}` : parts[i - 2] || '');
       // SVG: show the picture; the source is one click away.
-      const img = isSvgBlock(parts[i - 2] || '', parts[i], file) ? svgDataUrl(parts[i]) : null;
-      if (img) {
-        html += `<div class="code art"><div class="bar"><span>${lang || 'svg'} · image</span><button data-act="toggle">Code</button><button data-act="copy">Copy</button></div><img class="pv" alt="SVG image" src="${img}"><pre style="display:none"><code>${esc(parts[i])}</code></pre></div>`;
-        continue;
-      }
-      html += `<div class="code"><div class="bar"><span>${lang}</span><button data-act="apply" title="Preview as a diff, then apply">Apply</button><button data-act="insert">Insert</button><button data-act="copy">Copy</button></div><pre><code>${esc(parts[i])}</code></pre></div>`;
+      const img = isSvgBlock(parts[i - 2] || '', code, file) ? svgDataUrl(code) : null;
+      html += img
+        ? `<div class="code art"><div class="bar"><span>${lang || 'svg'} · image</span><button data-act="toggle">Code</button><button data-act="copy">Copy</button></div><img class="pv" alt="SVG image" src="${img}"><pre style="display:none"><code>${esc(code)}</code></pre></div>`
+        : `<div class="code"><div class="bar"><span>${lang}</span><button data-act="apply" title="Preview as a diff, then apply">Apply</button><button data-act="insert">Insert</button><button data-act="copy">Copy</button></div><pre><code>${esc(code)}</code></pre></div>`;
     }
   }
   return html;
@@ -194,8 +201,8 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
     this.attach(view.webview);
-    this.context.subscriptions.push(onDidChangeToken(() => this.post({ type: 'status', text: this.statusText() })));
-    this.post({ type: 'status', text: this.statusText() });
+    this.context.subscriptions.push(onDidChangeToken(() => this.post(this.state())));
+    this.post(this.state());
   }
 
   /** Developer mode: Studio as a full editor tab beside the code. */
@@ -207,8 +214,8 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     this.attach(this.panel.webview);
     this.panel.onDidDispose(() => { this.panel = undefined; }, undefined, this.context.subscriptions);
     const wv = this.panel.webview;
-    void wv.postMessage({ type: 'status', text: this.statusText() });
-    for (const h of this.history) void wv.postMessage(h.role === 'user' ? { type: 'user', text: h.content.split('\n\nSelected code from')[0], withSelection: h.content.includes('\n\nSelected code from') } : { type: 'assistant', html: renderAnswer(h.content), meta: '' });
+    void wv.postMessage(this.state());
+    for (const h of this.history) void wv.postMessage(h.role === 'user' ? { type: 'user', text: h.content.split('\n\nSelected code from')[0], withSelection: h.content.includes('\n\nSelected code from') } : { type: 'assistant', html: renderAnswer(h.content), text: h.content, meta: '' });
   }
 
   private attach(webview: vscode.Webview): void {
@@ -216,6 +223,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     webview.html = this.html();
     webview.onDidReceiveMessage(async (m) => {
       if (m.type === 'send') log('message received from panel');
+      if (m.type === 'ready') { void webview.postMessage(this.state()); return; }
       if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true, { useCode: m.useCode !== false, images: cleanImages(m.images), size: m.size, quality: m.quality });
       else if (m.type === 'mode' && typeof m.mode === 'string' && MODES.some((x) => x.id === m.mode)) { await this.context.globalState.update(MODE_KEY, m.mode); this.refreshStatus(); }
       else if (m.type === 'reviewChanges') await this.reviewChanges();
@@ -227,6 +235,9 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       else if (m.type === 'copy' && typeof m.code === 'string') await vscode.env.clipboard.writeText(m.code);
       else if (m.type === 'new') this.reset();
       else if (m.type === 'signin') void vscode.commands.executeCommand('mnueron.signIn');
+      else if (m.type === 'history') void vscode.commands.executeCommand('mnueron.studio.openChat');
+      else if (m.type === 'project') void vscode.commands.executeCommand('mnueron.switchNamespace');
+      else if (m.type === 'usage') void vscode.commands.executeCommand('mnueron.studio.usage');
       else if (m.type === 'model') void vscode.commands.executeCommand('mnueron.studio.pickModel');
     }, undefined, this.context.subscriptions);
   }
@@ -240,12 +251,12 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     this.target = undefined;
     this.openPanel();
     this.post({ type: 'clear' });
-    this.post({ type: 'status', text: `${this.statusText()} · ${r.data.conversation.title}` });
+    this.post(this.state());
     for (const m of r.data.messages) {
       if (m.role === 'user') this.post({ type: 'user', text: m.content.split('\n\nSelected code from')[0], withSelection: m.content.includes('\n\nSelected code from') });
       else {
         const cost = typeof m.costMicros === 'number' ? ` · $${(m.costMicros / 1e6).toFixed(4)}` : '';
-        this.post({ type: 'assistant', html: renderAnswer(m.content), meta: `${m.model ?? ''}${cost}${m.billing === 'byok' ? ' on your OpenAI account' : ''}`, notes: Array.isArray(m.notes) ? m.notes.slice(0, 20) : [] });
+        this.post({ type: 'assistant', html: renderAnswer(m.content), text: m.content, meta: `${m.model ?? ''}${cost}${m.billing === 'byok' ? ' on your OpenAI account' : ''}`, notes: Array.isArray(m.notes) ? m.notes.slice(0, 20) : [] });
       }
     }
     log(`opened saved chat ${r.data.conversation.id}`);
@@ -332,16 +343,16 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
-  /** "Generate an image": open Studio in Image mode, ready for a description. */
-  async startImage(): Promise<void> {
-    await this.context.globalState.update(MODE_KEY, 'image');
+  /** Open Studio in a mode, ready to type. */
+  async startMode(mode: ModeId): Promise<void> {
+    await this.context.globalState.update(MODE_KEY, mode);
     this.openPanel();
-    this.post({ type: 'mode', mode: 'image' });
+    this.post({ type: 'mode', mode });
     this.refreshStatus();
   }
 
   refreshStatus(): void {
-    this.post({ type: 'status', text: this.statusText() });
+    this.post(this.state());
   }
 
   reset(): void {
@@ -351,10 +362,14 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     this.post({ type: 'clear' });
   }
 
-  private statusText(): string {
-    if (cfg().mode !== 'hosted') return "Studio works in hosted mode: set 'mnueron.mode' to hosted.";
-    if (!getToken()) return 'Sign in to use Studio.';
-    return `Mode: ${MODES.find((x) => x.id === this.mode())?.label} · Model: ${this.context.globalState.get<string>(MODEL_KEY) || 'Auto'} · Project: ${cfg().project ?? 'all'}`;
+  /** What the panel's header and options show. */
+  private state(): Record<string, unknown> {
+    const hosted = cfg().mode === 'hosted';
+    const signIn = hosted && !getToken();
+    return {
+      type: 'state', mode: this.mode(), project: cfg().project ?? 'All projects', model: this.context.globalState.get<string>(MODEL_KEY) || 'Auto · Best model', signIn,
+      notice: !hosted ? "Studio needs hosted mode: set 'mnueron.mode' to hosted in Settings." : signIn ? 'Sign in to use Studio.' : '',
+    };
   }
 
   private post(m: unknown): void {
@@ -365,6 +380,56 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   mode(): ModeId {
     const m = this.context.globalState.get<string>(MODE_KEY);
     return (MODES.find((x) => x.id === m)?.id ?? 'chat') as ModeId;
+  }
+
+  /** Co-work, step 1: look through the project with read-only tools until the question is answered. */
+  async investigate(question: string, useCode = true): Promise<void> {
+    const folder = vscode.workspace.workspaceFolders?.[0];
+    const stop = !folder || folder.uri.scheme !== 'file' ? 'Open a project folder first, so there is code to look through.'
+      : !vscode.workspace.isTrusted ? 'Trust this workspace first. Studio only reads code in folders you trust.'
+      : !useCode ? 'Turn on “Use workspace code” in Options, so Studio may read this project.' : null;
+    if (stop) { this.post({ type: 'error', text: stop }); return; }
+    this.busy = true;
+    this.post({ type: 'user', text: question, mode: 'investigate' });
+    this.post({ type: 'busy', on: true });
+    this.post({ type: 'progress', text: 'Looking through your code…' });
+    this.abort = new AbortController();
+    const signal = this.abort.signal;
+    let files: Promise<string[]> | undefined;
+    const tools = new WorkspaceTools(folder!.uri.fsPath, () => (files ??= Promise.resolve(vscode.workspace.findFiles(new vscode.RelativePattern(folder!, CODE_GLOB), EXCLUDE_GLOB, 5000)).then((u) => u.map((x) => vscode.workspace.asRelativePath(x, false)))));
+    const steps: string[] = [];
+    const usd = (m: number) => `$${(m / 1e6).toFixed(m < 10_000 ? 4 : 2)}`;
+    log(`investigate in ${folder!.name}, limit $${cfg().taskBudgetUsd}`);
+    try {
+      const r = await investigate({
+        question, tools, signal, budgetMicros: Math.round(cfg().taskBudgetUsd * 1e6),
+        history: this.history.slice(-10),
+        model: this.context.globalState.get<string>(MODEL_KEY) || undefined,
+        step: (body) => api<AgentReply>('/api/studio/agent', { method: 'POST', signal, body: JSON.stringify({ ...body, client: 'vscode', repository: folder!.name, ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) }) }),
+        onActivity: (label, cost) => { steps.push(label); log(`  ${label}`); this.post({ type: 'activity', text: label }); this.post({ type: 'progress', text: `Working… ${usd(cost)} so far` }); },
+      });
+      if (!r.ok) {
+        log(`investigate failed: HTTP ${r.status} ${r.error} after ${usd(r.costMicros)}`);
+        this.post({ type: 'error', text: `${r.error}${r.costMicros ? ` This task cost ${usd(r.costMicros)}.` : ''}`, signIn: r.status === 401 });
+        return;
+      }
+      if (r.reply.conversation_id) this.conversationId = r.reply.conversation_id;
+      this.history.push({ role: 'user', content: question }, { role: 'assistant', content: r.reply.text });
+      this.history = this.history.slice(-MAX_HISTORY);
+      const bits = [`${r.reply.model.provider}/${r.reply.model.modelId}`, `${usd(r.costMicros)}${r.reply.billing === 'byok' ? ' on your OpenAI account' : ''}`, `${tools.filesRead.size} files read`];
+      if (tools.masked) bits.push(`${tools.masked} secret values masked`);
+      if (r.limited) bits.push('stopped at the task limit');
+      else if (r.reply.finishReason === 'length') bits.push('stopped at the length limit');
+      this.post({ type: 'assistant', html: renderAnswer(r.reply.text), text: r.reply.text, meta: bits.join(' · '), steps, notes: r.notes.slice(0, 20) });
+      log(`investigate done: ${r.steps} steps, ${usd(r.costMicros)}, read ${[...tools.filesRead].join(', ') || 'nothing'}`);
+    } catch (e) {
+      log(`investigate error: ${(e as Error).message}`);
+      this.post({ type: 'error', text: `Studio failed: ${(e as Error).message}` });
+    } finally {
+      this.abort = undefined;
+      this.busy = false;
+      this.post({ type: 'busy', on: false });
+    }
   }
 
   /** Image mode: one picture from a description. Only the description is sent, never code or a selection. */
@@ -430,6 +495,11 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       await this.makeImage(text.trim(), opts);
       return;
     }
+    if ((opts.mode ?? this.mode()) === 'investigate') {
+      if (opts.images?.length) { this.post({ type: 'error', text: "Investigate can't use images yet. Remove them, or use Debug." }); return; }
+      await this.investigate(text.trim(), opts.useCode !== false);
+      return;
+    }
     let content = text.trim();
     let task: 'chat' | 'code' = 'chat';
     const ed = this.editor();
@@ -474,14 +544,22 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       const model = this.context.globalState.get<string>(MODEL_KEY) || undefined;
       const repo = vscode.workspace.workspaceFolders?.[0]?.name;
       this.abort = new AbortController();
+      let soFar = '';
+      let liveTimer: ReturnType<typeof setTimeout> | undefined;
       const r = await apiStream<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number }; notes?: { n: number; kind: string; source: string; date?: string; preview: string }[]; conversation_id?: string | null; mode?: { id: string; proposesChanges: boolean } | null }>('/api/studio/chat',
         { request_id: randomUUID(), messages: this.history.map((h, i) => (i === this.history.length - 1 && opts.images?.length ? { ...h, images: opts.images } : h)), task, model, repository: repo, client: 'vscode', mode, ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) },
         (event, data) => {
           if (event === 'status' && data.stage === 'context') this.post({ type: 'progress', text: `Searched memory: ${data.notes} note${data.notes === 1 ? '' : 's'}…` });
           else if (event === 'status' && data.stage === 'model') this.post({ type: 'progress', text: `Writing with ${data.model ?? 'the model'}…` });
-          else if (event === 'delta' && typeof data.text === 'string') this.post({ type: 'live', text: data.text });
+          else if (event === 'delta' && typeof data.text === 'string') {
+            soFar += data.text;
+            this.post({ type: 'live', text: data.text });
+            // Formatted while it's written, a few times a second. An open code block is closed for the preview.
+            liveTimer ??= setTimeout(() => { liveTimer = undefined; this.post({ type: 'liveHtml', html: renderAnswer(((soFar.match(/```/g)?.length ?? 0) % 2 ? soFar + '\n```' : soFar)) }); }, 200);
+          }
         },
         this.abort.signal);
+      clearTimeout(liveTimer);
       this.abort = undefined;
       if (!r.ok) {
         log(`chat failed: HTTP ${r.status} ${r.error}${r.detail ? ' | ' + r.detail : ''} | why: ${r.why ? (r.why.length ? r.why.join('; ') : '(empty list)') : '(not sent by server)'}`);
@@ -495,7 +573,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       this.history.push({ role: 'assistant', content: r.data.text });
       const cost = r.data.costMicros / 1e6;
       const meta = `${r.data.model.provider}/${r.data.model.modelId} · $${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}${r.data.billing === 'byok' ? ' on your OpenAI account' : ''} · ${r.data.context.used} notes`;
-      this.post({ type: 'assistant', html: renderAnswer(r.data.text), meta, notes: (r.data.notes ?? []).slice(0, 20) });
+      this.post({ type: 'assistant', html: renderAnswer(r.data.text), text: r.data.text, meta, notes: (r.data.notes ?? []).slice(0, 20) });
       // Multi-file changes: offer a review, never apply on their own.
       const parsed = parseChanges(r.data.text);
       this.pending = parsed.changes;
@@ -516,161 +594,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   }
 
   private html(): string {
-    const nonce = randomUUID().replace(/-/g, '');
-    return /* html */ `<!DOCTYPE html><html><head><meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';">
-<style>
-  body { font-family: var(--vscode-font-family); font-size: var(--vscode-font-size); color: var(--vscode-foreground); padding: 0 8px; display: flex; flex-direction: column; height: 100vh; min-height: 220px; margin: 0; overflow-x: hidden; box-sizing: border-box; }
-  * { box-sizing: border-box; }
-  #log { flex: 1; overflow-y: auto; overflow-x: hidden; padding: 8px 0; min-height: 40px; overflow-wrap: anywhere; }
-  .u { background: var(--vscode-input-background); border-radius: 6px; padding: 6px 8px; margin: 8px 0 4px; white-space: pre-wrap; }
-  .a { padding: 2px 0 6px; } .a p { margin: 6px 0; }
-  .meta { font-size: 11px; opacity: .7; margin-bottom: 8px; }
-  .err { color: var(--vscode-errorForeground); margin: 6px 0; }
-  .code { border: 1px solid var(--vscode-panel-border); border-radius: 4px; margin: 6px 0; }
-  .bar { display: flex; gap: 4px; align-items: center; padding: 2px 4px; font-size: 11px; background: var(--vscode-editorWidget-background); }
-  .bar span { flex: 1; opacity: .7; }
-  .art img.pv { display: block; max-width: 100%; max-height: 360px; margin: 6px auto; background: #fff; border-radius: 3px; } pre { margin: 0; padding: 6px; overflow-x: auto; }
-  button { background: var(--vscode-button-secondaryBackground); color: var(--vscode-button-secondaryForeground); border: 0; border-radius: 3px; padding: 2px 8px; cursor: pointer; }
-  button.primary { background: var(--vscode-button-background); color: var(--vscode-button-foreground); }
-  #composer { border-top: 1px solid var(--vscode-panel-border); padding: 6px 0 8px; flex-shrink: 0; }
-  textarea { width: 100%; box-sizing: border-box; resize: none; min-height: 44px; max-height: 40vh; background: var(--vscode-input-background); color: var(--vscode-input-foreground); border: 1px solid var(--vscode-input-border, transparent); border-radius: 4px; padding: 6px; font-family: inherit; }
-  .row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 4px; font-size: 11px; } .row .grow { flex: 1 1 100%; } .row button { flex: 1 1 auto; }
-  #status { font-size: 11px; opacity: .8; padding-top: 6px; }
-</style></head><body>
-<div id="status"></div>
-<div id="log" aria-live="polite"></div>
-<div id="composer">
-  <div id="thumbs" style="display:flex;gap:4px;flex-wrap:wrap;margin-bottom:4px"></div>
-  <textarea id="q" placeholder="Ask Studio. Enter to send, Shift+Enter for a new line." aria-label="Message"></textarea>
-  <div class="row">
-    <select id="mode" title="Studio mode" aria-label="Mode">${MODES.map((m) => `<option value="${m.id}">${m.label}</option>`).join('')}</select>
-    <span id="imgopts" style="display:none">
-      <select id="isize" aria-label="Image shape"><option value="1024x1024">Square</option><option value="1536x1024">Landscape</option><option value="1024x1536">Portrait</option></select>
-      <select id="iquality" aria-label="Image quality"><option value="low">Low (cheapest)</option><option value="medium" selected>Medium</option><option value="high">High (costs most)</option></select>
-    </span>
-    <label title="Send relevant code from this workspace (secrets are filtered)"><input type="checkbox" id="code" checked> Workspace code</label>
-    <label class="grow"><input type="checkbox" id="sel"> Include selection</label>
-    <button id="attach" title="Attach screenshots or images (or paste with Ctrl+V, or drag them here)">Attach</button>
-    <input type="file" id="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple style="display:none">
-    <button id="tests" title="Run this project's tests; failures can go to Debug">Run tests</button>
-    <button id="model" title="Choose model">Model</button>
-    <button id="new" title="Start a new chat">New</button>
-    <button id="send" class="primary">Send</button>
-  </div>
-</div>
-<script nonce="${nonce}">
-  const vscode = acquireVsCodeApi();
-  const log = document.getElementById('log'), q = document.getElementById('q'), send = document.getElementById('send');
-  const add = (cls, html) => { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.appendChild(d); log.scrollTop = log.scrollHeight; return d; };
-  const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const go = () => { if (busy) { vscode.postMessage({ type: 'stop' }); return; } const t = q.value.trim(); if (!t) return; vscode.postMessage({ type: 'send', text: t, withSelection: document.getElementById('sel').checked, useCode: document.getElementById('code').checked, images: pending.map((p) => ({ mime: p.mime, data: p.data })), size: document.getElementById('isize').value, quality: document.getElementById('iquality').value }); q.value = ''; pending = []; drawThumbs(); };
-  // Screenshots: paste, drag or Attach. Resized here (longest side 1600 px) so requests stay small.
-  let pending = [];
-  const thumbs = document.getElementById('thumbs');
-  const drawThumbs = () => {
-    thumbs.innerHTML = '';
-    pending.forEach((p, i) => {
-      const w = document.createElement('div'); w.style.position = 'relative';
-      const im = document.createElement('img'); im.src = 'data:' + p.mime + ';base64,' + p.data; im.style.height = '48px'; im.style.borderRadius = '3px'; im.alt = 'attached image';
-      const x = document.createElement('button'); x.textContent = '×'; x.title = 'Remove'; x.style.position = 'absolute'; x.style.top = '-4px'; x.style.right = '-4px'; x.style.padding = '0 4px';
-      x.onclick = () => { pending.splice(i, 1); drawThumbs(); };
-      w.appendChild(im); w.appendChild(x); thumbs.appendChild(w);
-    });
-  };
-  const addFile = (file) => {
-    if (!file || !/^image\\/(png|jpeg|webp|gif)$/.test(file.type) || pending.length >= 4) return;
-    const r = new FileReader();
-    r.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
-        const c = document.createElement('canvas'); c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
-        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-        const url = c.toDataURL('image/jpeg', 0.85);
-        pending.push({ mime: 'image/jpeg', data: url.slice(url.indexOf(',') + 1) });
-        drawThumbs();
-      };
-      img.src = r.result;
-    };
-    r.readAsDataURL(file);
-  };
-  document.getElementById('attach').onclick = () => document.getElementById('file').click();
-  document.getElementById('file').onchange = (e) => { for (const f of e.target.files) addFile(f); e.target.value = ''; };
-  q.addEventListener('paste', (e) => { for (const it of e.clipboardData.items) if (it.kind === 'file') { addFile(it.getAsFile()); e.preventDefault(); } });
-  document.body.addEventListener('dragover', (e) => e.preventDefault());
-  document.body.addEventListener('drop', (e) => { e.preventDefault(); for (const f of e.dataTransfer.files) addFile(f); });
-  const modeSel = document.getElementById('mode');
-  modeSel.value = ${JSON.stringify(this.mode())};
-  const paintMode = () => { const im = modeSel.value === 'image'; document.getElementById('imgopts').style.display = im ? '' : 'none'; q.placeholder = im ? 'Describe the image. Made with your own OpenAI key; only this text is sent.' : 'Ask Studio. Enter to send, Shift+Enter for a new line.'; };
-  paintMode();
-  modeSel.onchange = () => { paintMode(); vscode.postMessage({ type: 'mode', mode: modeSel.value }); };
-  send.onclick = go;
-  q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!busy) go(); } });
-  document.getElementById('new').onclick = () => vscode.postMessage({ type: 'new' });
-  document.getElementById('model').onclick = () => vscode.postMessage({ type: 'model' });
-  document.getElementById('tests').onclick = () => vscode.postMessage({ type: 'runTests' });
-  log.addEventListener('click', (e) => {
-    const b = e.target.closest('button[data-act]'); if (!b) return;
-    if (b.dataset.act === 'toggle') { const box = b.closest('.code'); const pre = box.querySelector('pre'), img = box.querySelector('img'); const showCode = pre.style.display === 'none'; pre.style.display = showCode ? '' : 'none'; img.style.display = showCode ? 'none' : ''; b.textContent = showCode ? 'Image' : 'Code'; return; }
-    if (b.dataset.act === 'saveImage') { vscode.postMessage({ type: 'saveImage', id: b.dataset.id }); return; }
-    if (b.dataset.act === 'signin') { vscode.postMessage({ type: 'signin' }); return; }
-    const code = b.closest('.code').querySelector('code').textContent;
-    vscode.postMessage({ type: b.dataset.act, code });
-  });
-  let thinking = null, live = null, busy = false;
-  window.addEventListener('message', (ev) => {
-    const m = ev.data;
-    if (m.type === 'status') document.getElementById('status').textContent = m.text;
-    else if (m.type === 'user') add('u', esc(m.text) + (m.mode && m.mode !== 'chat' ? ' <span class="meta">[' + esc(m.mode) + ']</span>' : '') + (m.withSelection ? ' <span class="meta">(with selection)</span>' : '') + (m.images ? ' <span class="meta">(' + m.images + ' image' + (m.images === 1 ? '' : 's') + ')</span>' : '') + (m.files && m.files.length ? '<div class="meta">code: ' + m.files.map(esc).join(', ') + '</div>' : ''));
-    else if (m.type === 'assistant') {
-      if (live) { live.remove(); live = null; }
-      const d = add('a', m.html); const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = m.meta; d.appendChild(meta);
-      if (Array.isArray(m.notes) && m.notes.length) {
-        const det = document.createElement('details'); det.className = 'meta';
-        const sum = document.createElement('summary'); sum.textContent = 'Notes used (' + m.notes.length + ')'; det.appendChild(sum);
-        for (const n of m.notes) {
-          const row = document.createElement('div'); row.style.margin = '4px 0';
-          const head = document.createElement('div'); head.textContent = '[' + n.n + '] ' + n.kind + (n.date ? ' · ' + n.date : '') + ' · ' + n.source;
-          const pv = document.createElement('div'); pv.style.opacity = '.8'; pv.textContent = n.preview;
-          row.appendChild(head); row.appendChild(pv); det.appendChild(row);
-        }
-        d.appendChild(det);
-      }
-    }
-    else if (m.type === 'image') {
-      const d = add('a', '<div class="code art"><div class="bar"><span>Image · not saved in this chat</span><button data-act="saveImage">Save…</button></div><img class="pv"></div>');
-      d.querySelector('button').dataset.id = m.id;
-      const im = d.querySelector('img'); im.alt = m.alt; im.src = m.src;
-      const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = m.meta; d.appendChild(meta);
-    }
-    else if (m.type === 'mode') { modeSel.value = m.mode; paintMode(); q.focus(); }
-    else if (m.type === 'error') add('err', esc(m.text) + (m.signIn ? ' <button data-act="signin">Sign in</button>' : ''));
-    else if (m.type === 'busy') {
-      busy = m.on;
-      send.textContent = m.on ? 'Stop' : 'Send';
-      if (m.on) thinking = add('meta', 'Searching memory…');
-      else { if (thinking) { thinking.remove(); thinking = null; } if (live) { live.remove(); live = null; } }
-    }
-    else if (m.type === 'progress') { if (thinking) thinking.textContent = m.text; }
-    else if (m.type === 'live') {
-      if (!live) { live = add('a', ''); live.style.whiteSpace = 'pre-wrap'; if (thinking) { thinking.remove(); thinking = null; } }
-      live.textContent += m.text;
-      log.scrollTop = log.scrollHeight;
-    }
-    else if (m.type === 'clear') log.innerHTML = '';
-    else if (m.type === 'changes') {
-      const d = add('meta', '');
-      if (m.files.length) {
-        const b = document.createElement('button'); b.className = 'primary';
-        b.textContent = 'Review ' + m.files.length + ' file change' + (m.files.length === 1 ? '' : 's') + ': ' + m.files.slice(0, 3).join(', ') + (m.files.length > 3 ? '…' : '');
-        b.onclick = () => vscode.postMessage({ type: 'reviewChanges' });
-        d.appendChild(b);
-      }
-      if (m.rejected.length) { const r = document.createElement('div'); r.textContent = 'Not applied: ' + m.rejected.map((x) => x.path + ' (' + x.reason + ')').join(', '); d.appendChild(r); }
-    }
-  });
-</script></body></html>`;
+    return panelHtml({ nonce: randomUUID().replace(/-/g, ''), mode: this.mode(), modes: MODES });
   }
 }
 
@@ -743,7 +667,8 @@ export function registerStudio(context: vscode.ExtensionContext): StudioViewProv
       provider.refreshStatus();
     }),
     vscode.commands.registerCommand('mnueron.studio.newChat', () => provider.reset()),
-    vscode.commands.registerCommand('mnueron.studio.image', () => provider.startImage()),
+    vscode.commands.registerCommand('mnueron.studio.image', () => provider.startMode('image')),
+    vscode.commands.registerCommand('mnueron.studio.investigate', () => provider.startMode('investigate')),
     vscode.commands.registerCommand('mnueron.studio.showLog', () => out.show()),
     vscode.commands.registerCommand('mnueron.studio.runTests', () => runProjectTests(provider)),
     vscode.commands.registerCommand('mnueron.studio.openChat', async () => {

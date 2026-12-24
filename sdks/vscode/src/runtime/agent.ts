@@ -1,0 +1,77 @@
+/**
+ * Co-work loop (Investigate): ask the model, run the read-only tools it asks
+ * for, send the results back, until it answers. Stops at the step or cost
+ * limit with one closing answer; the server enforces the same limits from its
+ * own ledger. No VS Code dependency, so it can be tested on its own.
+ */
+import { randomUUID } from 'node:crypto';
+
+import type { ToolCall, WorkspaceTools } from './agent-tools.js';
+
+export interface AgentReply {
+  text: string;
+  model: { provider: string; modelId: string };
+  costMicros: number;
+  billing: string;
+  finishReason?: string;
+  notes?: { n: number; kind: string; source: string; date?: string; preview: string }[];
+  toolCalls?: ToolCall[];
+  reasoning?: { id: string; encrypted: string }[];
+  contextBlock?: string;
+  conversation_id?: string | null;
+}
+type Step = (body: Record<string, unknown>) => Promise<{ ok: true; data: AgentReply } | { ok: false; status: number; error: string; detail?: string }>;
+export type AgentOutcome =
+  | { ok: true; reply: AgentReply; costMicros: number; steps: number; limited: boolean; notes: NonNullable<AgentReply['notes']> }
+  | { ok: false; status: number; error: string; costMicros: number };
+
+export const MAX_STEPS = 40;
+
+export async function investigate(o: {
+  question: string;
+  history: { role: 'user' | 'assistant'; content: string }[];
+  step: Step;
+  tools: Pick<WorkspaceTools, 'run'>;
+  onActivity: (label: string, costMicros: number) => void;
+  signal: AbortSignal;
+  budgetMicros: number;
+  model?: string;
+}): Promise<AgentOutcome> {
+  const taskId = randomUUID();
+  const messages: Record<string, unknown>[] = [...o.history, { role: 'user', content: o.question }];
+  let cost = 0, steps = 0, finish = false;
+  let model = o.model, block: string | undefined;
+  let notes: NonNullable<AgentReply['notes']> = [];
+  for (;;) {
+    if (o.signal.aborted) return { ok: false, status: 499, error: 'Stopped.', costMicros: cost };
+    const r = await o.step({
+      request_id: randomUUID(), task_id: taskId, task_budget_micros: o.budgetMicros, messages, finish,
+      ...(model ? { model } : {}),
+      // Memory is searched once; later steps send back what the first one found.
+      ...(steps > 0 ? { use_memory: false } : {}), ...(block ? { context_block: block } : {}),
+    });
+    if (!r.ok) {
+      if (!finish && steps > 0 && r.detail?.includes('reason=task_limit')) { finish = true; continue; }
+      return { ok: false, status: r.status, error: r.error, costMicros: cost };
+    }
+    steps++;
+    cost += r.data.costMicros;
+    if (steps === 1) { block = r.data.contextBlock; notes = r.data.notes ?? []; }
+    // Stay on one model: its reasoning can't be handed to another.
+    model = r.data.model.modelId;
+    const calls = finish ? [] : r.data.toolCalls ?? [];
+    if (!calls.length) {
+      if (!r.data.text.trim()) return { ok: false, status: 502, error: 'The model stopped without an answer. Try a narrower question.', costMicros: cost };
+      return { ok: true, reply: r.data, costMicros: cost, steps, limited: finish, notes };
+    }
+    if (r.data.text.trim()) o.onActivity(r.data.text.trim().slice(0, 300), cost);
+    messages.push({ role: 'assistant', content: r.data.text, toolCalls: calls, ...(r.data.reasoning ? { reasoning: r.data.reasoning } : {}) });
+    for (const c of calls) {
+      if (o.signal.aborted) return { ok: false, status: 499, error: 'Stopped.', costMicros: cost };
+      const t = await o.tools.run(c, o.signal);
+      o.onActivity(t.label, cost);
+      messages.push({ role: 'tool', toolCallId: c.id, content: t.content });
+    }
+    if (steps >= MAX_STEPS || cost >= o.budgetMicros) finish = true;
+  }
+}

@@ -47,6 +47,7 @@ Chat inside VS Code that uses your Mnueron memory as context. It runs on the sam
 - **Open Studio** as a full editor tab beside your code: `Ctrl+Alt+M` (`Cmd+Alt+M` on Mac), or the ✨ button on any file.
 - **Right-click → Mnueron Studio:** Ask Studio… (`Ctrl+Alt+K`), Explain, Fix, Write tests.
 - **Apply** on a code block shows Studio's change as a side-by-side diff first; your file changes only when you click Apply.
+- **Investigate** (or `mnueron: Investigate this project`): Studio looks through your project by itself to answer a question. It can list, search and read files in the open, trusted folder, and nothing else: it can't change files or run commands. Code it opens is sent to the AI model; `.env`, keys, credential files and `.git` are refused, and secret-looking values are masked. Each step is shown, **Stop** ends it, and `mnueron.studio.taskBudgetUsd` (default $0.50) caps the cost of a task.
 - **Image mode** (or `mnueron: Generate an image`): makes a picture from your description with your workspace's own OpenAI key. Only the description is sent, never code. OpenAI bills your account and the cost is shown under the image. The image isn't stored, so use **Save…** to keep it.
 - **Notes used** under each answer: the memories Studio relied on, numbered as the answer cites them.
 - **Saved chats:** your Studio chats are saved and shared with the web app. `mnueron: Open saved Studio chat` reopens one, including chats started on mnueron.com.

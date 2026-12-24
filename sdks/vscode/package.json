@@ -2,7 +2,7 @@
   "name": "mnueron-vscode",
   "displayName": "mnueron — AI memory",
   "description": "Save, search, and inject memories from mnueron — works alongside Copilot, Cursor, and Cline.",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "publisher": "mnueron",
   "engines": {
     "vscode": "^1.85.0"
@@ -309,6 +309,11 @@
           "minimum": 0.05,
           "maximum": 5,
           "description": "The most one Investigate or Co-work task may cost, in US dollars. It then stops and answers with what it has found."
+        },
+        "mnueron.studio.includeBrowserChats": {
+          "type": "boolean",
+          "default": true,
+          "description": "Studio chats also look in your own ChatGPT, Claude and Gemini chats saved with the browser add-on, whichever project is active."
         },
         "mnueron.activeNamespace": {
           "type": "string",

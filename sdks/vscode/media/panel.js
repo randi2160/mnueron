@@ -97,7 +97,7 @@
 
   function notesBlock(notes) {
     const d = el('details', 'notes'); d.appendChild(el('summary', '', 'Notes used (' + notes.length + ')'));
-    for (const n of notes) { const r = el('div'); r.append(el('b', '', '[' + n.n + '] ' + n.kind + (n.date ? ' · ' + n.date : '') + ' · ' + n.source), el('div', '', n.preview)); d.appendChild(r); }
+    for (const n of notes) { const r = el('div'); r.append(el('b', '', '[' + n.n + '] ' + n.kind + (n.date ? ' · ' + n.date : '') + ' · ' + String(n.source).replace(/^memory:/, '')), el('div', '', n.preview)); if (typeof n.url === 'string' && n.url.startsWith('https://')) { const a = el('a', '', 'Open chat'); a.href = n.url; r.appendChild(a); } d.appendChild(r); }
     return d;
   }
   const clearLive = () => { if (waiting) waiting.remove(); if (live) live.remove(); waiting = live = null; };

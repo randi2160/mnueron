@@ -60,7 +60,7 @@ server.listen(0, async () => {
   titleAnswer = 'Taken'; await receive({ type: 'saveRunbook', text: 'x' }); assert.match(errs[0], /already exists/);
   await receive({ type: 'saveRunbook', text: '  ' }); await receive({ type: 'saveRunbook' }); assert.equal(runbooks.length, 1);
   // Save to memory: nothing without a yes, then once, in the active project
-  assert.equal(lastChat.suggest_memory, true, 'asks the server for suggestions');
+  assert.equal(lastChat.suggest_memory, true, 'asks the server for suggestions'); assert.equal(lastChat.browser_chats, true, 'browser chats are on unless the setting is off');
   remember = 'We release on Tuesdays.'; await p.send('z', false); assert.equal(panelPosted.filter((m) => m.type === 'assistant').at(-1).remember, remember); remember = undefined;
   titleAnswer = undefined; await receive({ type: 'saveMemory', text: 'We release on Tuesdays.' }); assert.equal(memories.length, 0, 'cancel saves nothing'); assert.equal(runbooks.asked.value, 'We release on Tuesdays.');
   titleAnswer = ' We release on Wednesdays. '; await receive({ type: 'saveMemory', text: 'We release on Tuesdays.' });

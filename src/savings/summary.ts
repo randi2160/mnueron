@@ -101,7 +101,8 @@ export function getSavingsSummary(
       `SELECT namespace, client, tokens_returned, tokens_baseline_capped,
               model_id, context_limit, tokens_baseline_namespace, created_at
          FROM recall_events
-        WHERE created_at >= ?`,
+        WHERE created_at >= ?
+          AND tokens_returned > 0`,
     )
     .all(since) as Array<{
       namespace: string | null;

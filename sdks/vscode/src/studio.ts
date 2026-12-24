@@ -32,9 +32,13 @@ export const MODES = [
   { id: 'refactor', label: 'Refactor', wantsCode: true },
   { id: 'review', label: 'Review', wantsCode: true },
   { id: 'test', label: 'Test', wantsCode: true },
+  // Makes a picture with the workspace's own OpenAI key (/api/studio/images), not a chat answer.
+  { id: 'image', label: 'Image', wantsCode: false },
 ] as const;
 export type ModeId = (typeof MODES)[number]['id'];
 const MODE_KEY = 'mnueron.studio.mode';
+const IMAGE_SIZES = ['1024x1024', '1536x1024', '1024x1536'] as const;
+const IMAGE_QUALITIES = ['low', 'medium', 'high'] as const;
 
 /** A screenshot or image from the panel (already resized there), base64 without the data: prefix. */
 export interface PanelImage { mime: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif'; data: string }
@@ -71,6 +75,7 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<{ ok: true;
   try {
     r = await fetch(`${hostedUrl}${path}`, { ...init, headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, ...(init.headers ?? {}) } });
   } catch (e) {
+    if ((e as Error).name === 'AbortError') return { ok: false, status: 499, error: 'Stopped.' };
     return { ok: false, status: 0, error: `Couldn't reach ${hostedUrl}: ${(e as Error).message}` };
   }
   const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
@@ -167,6 +172,8 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   /** File changes from the last answer, waiting for review. */
   private pending: FileChange[] = [];
   private busy = false;
+  /** Pictures made in this panel, kept so Save can write them (they aren't stored on the server). */
+  private readonly made = new Map<string, { data: string; prompt: string }>();
   /** Cancels the answer being written (the Stop button). */
   private abort?: AbortController;
 
@@ -209,9 +216,10 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     webview.html = this.html();
     webview.onDidReceiveMessage(async (m) => {
       if (m.type === 'send') log('message received from panel');
-      if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true, { useCode: m.useCode !== false, images: cleanImages(m.images) });
+      if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true, { useCode: m.useCode !== false, images: cleanImages(m.images), size: m.size, quality: m.quality });
       else if (m.type === 'mode' && typeof m.mode === 'string' && MODES.some((x) => x.id === m.mode)) { await this.context.globalState.update(MODE_KEY, m.mode); this.refreshStatus(); }
       else if (m.type === 'reviewChanges') await this.reviewChanges();
+      else if (m.type === 'saveImage' && typeof m.id === 'string') await this.saveImage(m.id);
       else if (m.type === 'stop') this.abort?.abort();
       else if (m.type === 'runTests') void vscode.commands.executeCommand('mnueron.studio.runTests');
       else if (m.type === 'insert' && typeof m.code === 'string') await insertAtCursor(m.code, this.editor());
@@ -324,12 +332,21 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     }
   }
 
+  /** "Generate an image": open Studio in Image mode, ready for a description. */
+  async startImage(): Promise<void> {
+    await this.context.globalState.update(MODE_KEY, 'image');
+    this.openPanel();
+    this.post({ type: 'mode', mode: 'image' });
+    this.refreshStatus();
+  }
+
   refreshStatus(): void {
     this.post({ type: 'status', text: this.statusText() });
   }
 
   reset(): void {
     this.history = [];
+    this.made.clear();
     this.conversationId = null;
     this.post({ type: 'clear' });
   }
@@ -350,9 +367,69 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     return (MODES.find((x) => x.id === m)?.id ?? 'chat') as ModeId;
   }
 
-  async send(text: string, withSelection: boolean, opts: { useCode?: boolean; mode?: ModeId; images?: PanelImage[] } = {}): Promise<void> {
+  /** Image mode: one picture from a description. Only the description is sent, never code or a selection. */
+  async makeImage(prompt: string, opts: { size?: unknown; quality?: unknown } = {}): Promise<void> {
+    const size = IMAGE_SIZES.find((s) => s === opts.size) ?? '1024x1024';
+    const quality = IMAGE_QUALITIES.find((q) => q === opts.quality) ?? 'medium';
+    this.busy = true;
+    this.post({ type: 'user', text: prompt, mode: 'image' });
+    this.post({ type: 'busy', on: true });
+    this.post({ type: 'progress', text: 'Making your image. This can take up to two minutes…' });
+    log(`image (${size}, ${quality}) to ${cfg().hostedUrl}/api/studio/images`);
+    this.abort = new AbortController();
+    try {
+      const r = await api<{ image: { mime: string; data: string }; text: string; model: { provider: string; modelId: string }; costMicros: number | null; conversation_id?: string | null }>('/api/studio/images', {
+        method: 'POST',
+        signal: this.abort.signal,
+        body: JSON.stringify({ request_id: randomUUID(), prompt, size, quality, client: 'vscode', ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) }),
+      });
+      if (!r.ok) {
+        log(`image failed: HTTP ${r.status} ${r.error}${r.detail ? ' | ' + r.detail : ''}`);
+        this.post({ type: 'error', text: r.status === 499 ? 'Stopped. OpenAI may still bill an image it had started.' : r.error, signIn: r.status === 401 });
+        return;
+      }
+      if (r.data.image?.mime !== 'image/jpeg' || cleanImages([r.data.image]).length !== 1) { this.post({ type: 'error', text: "The server's reply didn't contain a usable image." }); return; }
+      if (r.data.conversation_id) this.conversationId = r.data.conversation_id;
+      this.history.push({ role: 'user', content: prompt }, { role: 'assistant', content: r.data.text });
+      this.history = this.history.slice(-MAX_HISTORY);
+      const id = randomUUID();
+      this.made.set(id, { data: r.data.image.data, prompt });
+      const cost = typeof r.data.costMicros === 'number' ? `$${(r.data.costMicros / 1e6).toFixed(r.data.costMicros < 10_000 ? 4 : 2)}` : 'cost not reported';
+      this.post({ type: 'image', id, src: `data:image/jpeg;base64,${r.data.image.data}`, alt: prompt, meta: `${r.data.model.provider}/${r.data.model.modelId} · ${cost} on your OpenAI account · ${size}, ${quality}` });
+    } catch (e) {
+      log(`image error: ${(e as Error).message}`);
+      this.post({ type: 'error', text: `Studio failed: ${(e as Error).message}` });
+    } finally {
+      this.abort = undefined;
+      this.busy = false;
+      this.post({ type: 'busy', on: false });
+    }
+  }
+
+  /** Save a made picture where the developer chooses. */
+  async saveImage(id: string): Promise<void> {
+    const img = this.made.get(id);
+    if (!img) { void vscode.window.showWarningMessage('mnueron: that image is no longer available. Generate it again.'); return; }
+    const name = `${img.prompt.replace(/[^\w -]+/g, '').trim().slice(0, 40).trim().replace(/\s+/g, '-') || 'image'}.jpg`;
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+    const uri = await vscode.window.showSaveDialog({ ...(root ? { defaultUri: vscode.Uri.joinPath(root, name) } : {}), filters: { 'JPEG image': ['jpg', 'jpeg'] } });
+    if (!uri) return;
+    try {
+      await vscode.workspace.fs.writeFile(uri, Buffer.from(img.data, 'base64'));
+      void vscode.window.showInformationMessage('mnueron: image saved.');
+    } catch (e) {
+      void vscode.window.showErrorMessage(`mnueron: couldn't save the image: ${(e as Error).message}`);
+    }
+  }
+
+  async send(text: string, withSelection: boolean, opts: { useCode?: boolean; mode?: ModeId; images?: PanelImage[]; size?: unknown; quality?: unknown } = {}): Promise<void> {
     if (this.busy || !text.trim()) return;
     if (cfg().mode !== 'hosted') { const m = "Studio needs hosted mode. Set 'mnueron.mode' to hosted in Settings."; this.post({ type: 'error', text: m }); void vscode.window.showWarningMessage(`Mnueron: ${m}`); return; }
+    if ((opts.mode ?? this.mode()) === 'image') {
+      if (opts.images?.length) { this.post({ type: 'error', text: 'Image mode works from text only for now. Remove the attached images.' }); return; }
+      await this.makeImage(text.trim(), opts);
+      return;
+    }
     let content = text.trim();
     let task: 'chat' | 'code' = 'chat';
     const ed = this.editor();
@@ -468,6 +545,10 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   <textarea id="q" placeholder="Ask Studio. Enter to send, Shift+Enter for a new line." aria-label="Message"></textarea>
   <div class="row">
     <select id="mode" title="Studio mode" aria-label="Mode">${MODES.map((m) => `<option value="${m.id}">${m.label}</option>`).join('')}</select>
+    <span id="imgopts" style="display:none">
+      <select id="isize" aria-label="Image shape"><option value="1024x1024">Square</option><option value="1536x1024">Landscape</option><option value="1024x1536">Portrait</option></select>
+      <select id="iquality" aria-label="Image quality"><option value="low">Low (cheapest)</option><option value="medium" selected>Medium</option><option value="high">High (costs most)</option></select>
+    </span>
     <label title="Send relevant code from this workspace (secrets are filtered)"><input type="checkbox" id="code" checked> Workspace code</label>
     <label class="grow"><input type="checkbox" id="sel"> Include selection</label>
     <button id="attach" title="Attach screenshots or images (or paste with Ctrl+V, or drag them here)">Attach</button>
@@ -483,7 +564,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   const log = document.getElementById('log'), q = document.getElementById('q'), send = document.getElementById('send');
   const add = (cls, html) => { const d = document.createElement('div'); d.className = cls; d.innerHTML = html; log.appendChild(d); log.scrollTop = log.scrollHeight; return d; };
   const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const go = () => { if (busy) { vscode.postMessage({ type: 'stop' }); return; } const t = q.value.trim(); if (!t) return; vscode.postMessage({ type: 'send', text: t, withSelection: document.getElementById('sel').checked, useCode: document.getElementById('code').checked, images: pending.map((p) => ({ mime: p.mime, data: p.data })) }); q.value = ''; pending = []; drawThumbs(); };
+  const go = () => { if (busy) { vscode.postMessage({ type: 'stop' }); return; } const t = q.value.trim(); if (!t) return; vscode.postMessage({ type: 'send', text: t, withSelection: document.getElementById('sel').checked, useCode: document.getElementById('code').checked, images: pending.map((p) => ({ mime: p.mime, data: p.data })), size: document.getElementById('isize').value, quality: document.getElementById('iquality').value }); q.value = ''; pending = []; drawThumbs(); };
   // Screenshots: paste, drag or Attach. Resized here (longest side 1600 px) so requests stay small.
   let pending = [];
   const thumbs = document.getElementById('thumbs');
@@ -498,7 +579,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     });
   };
   const addFile = (file) => {
-    if (!file || !/^image\/(png|jpeg|webp|gif)$/.test(file.type) || pending.length >= 4) return;
+    if (!file || !/^image\\/(png|jpeg|webp|gif)$/.test(file.type) || pending.length >= 4) return;
     const r = new FileReader();
     r.onload = () => {
       const img = new Image();
@@ -521,7 +602,9 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   document.body.addEventListener('drop', (e) => { e.preventDefault(); for (const f of e.dataTransfer.files) addFile(f); });
   const modeSel = document.getElementById('mode');
   modeSel.value = ${JSON.stringify(this.mode())};
-  modeSel.onchange = () => vscode.postMessage({ type: 'mode', mode: modeSel.value });
+  const paintMode = () => { const im = modeSel.value === 'image'; document.getElementById('imgopts').style.display = im ? '' : 'none'; q.placeholder = im ? 'Describe the image. Made with your own OpenAI key; only this text is sent.' : 'Ask Studio. Enter to send, Shift+Enter for a new line.'; };
+  paintMode();
+  modeSel.onchange = () => { paintMode(); vscode.postMessage({ type: 'mode', mode: modeSel.value }); };
   send.onclick = go;
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!busy) go(); } });
   document.getElementById('new').onclick = () => vscode.postMessage({ type: 'new' });
@@ -530,6 +613,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   log.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-act]'); if (!b) return;
     if (b.dataset.act === 'toggle') { const box = b.closest('.code'); const pre = box.querySelector('pre'), img = box.querySelector('img'); const showCode = pre.style.display === 'none'; pre.style.display = showCode ? '' : 'none'; img.style.display = showCode ? 'none' : ''; b.textContent = showCode ? 'Image' : 'Code'; return; }
+    if (b.dataset.act === 'saveImage') { vscode.postMessage({ type: 'saveImage', id: b.dataset.id }); return; }
     if (b.dataset.act === 'signin') { vscode.postMessage({ type: 'signin' }); return; }
     const code = b.closest('.code').querySelector('code').textContent;
     vscode.postMessage({ type: b.dataset.act, code });
@@ -554,6 +638,13 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
         d.appendChild(det);
       }
     }
+    else if (m.type === 'image') {
+      const d = add('a', '<div class="code art"><div class="bar"><span>Image · not saved in this chat</span><button data-act="saveImage">Save…</button></div><img class="pv"></div>');
+      d.querySelector('button').dataset.id = m.id;
+      const im = d.querySelector('img'); im.alt = m.alt; im.src = m.src;
+      const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = m.meta; d.appendChild(meta);
+    }
+    else if (m.type === 'mode') { modeSel.value = m.mode; paintMode(); q.focus(); }
     else if (m.type === 'error') add('err', esc(m.text) + (m.signIn ? ' <button data-act="signin">Sign in</button>' : ''));
     else if (m.type === 'busy') {
       busy = m.on;
@@ -652,6 +743,7 @@ export function registerStudio(context: vscode.ExtensionContext): StudioViewProv
       provider.refreshStatus();
     }),
     vscode.commands.registerCommand('mnueron.studio.newChat', () => provider.reset()),
+    vscode.commands.registerCommand('mnueron.studio.image', () => provider.startImage()),
     vscode.commands.registerCommand('mnueron.studio.showLog', () => out.show()),
     vscode.commands.registerCommand('mnueron.studio.runTests', () => runProjectTests(provider)),
     vscode.commands.registerCommand('mnueron.studio.openChat', async () => {

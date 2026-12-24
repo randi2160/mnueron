@@ -2,7 +2,7 @@
   "name": "mnueron-vscode",
   "displayName": "mnueron — AI memory",
   "description": "Save, search, and inject memories from mnueron — works alongside Copilot, Cursor, and Cline.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "publisher": "mnueron",
   "engines": {
     "vscode": "^1.85.0"
@@ -105,6 +105,11 @@
         "command": "mnueron.studio.tests",
         "title": "Write tests with Studio",
         "category": "mnueron"
+      },
+      {
+        "command": "mnueron.studio.image",
+        "title": "mnueron: Generate an image (your own OpenAI key)",
+        "icon": "$(file-media)"
       },
       {
         "command": "mnueron.studio.openChat",
@@ -309,7 +314,7 @@
     "watch": "tsc -p tsconfig.json --watch",
     "vscode:prepublish": "npm run build",
     "package": "vsce package",
-    "test:studio": "node test/studio-panel.test.cjs ./dist && node test/studio-devmode.test.cjs ./dist && node test/studio-conversations.test.cjs ./dist && node test/studio-runtime.test.cjs ./dist && node test/studio-tests-index.test.cjs ./dist && node test/studio-stream.test.cjs ./dist && node test/studio-visuals.test.cjs ./dist"
+    "test:studio": "node test/studio-panel.test.cjs ./dist && node test/studio-devmode.test.cjs ./dist && node test/studio-conversations.test.cjs ./dist && node test/studio-runtime.test.cjs ./dist && node test/studio-tests-index.test.cjs ./dist && node test/studio-stream.test.cjs ./dist && node test/studio-visuals.test.cjs ./dist && node test/studio-image-gen.test.cjs ./dist"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

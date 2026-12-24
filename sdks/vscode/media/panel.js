@@ -122,6 +122,13 @@
         transcript.push({ role: 'Assistant', text: m.text }); $('saveChat').hidden = false;
         const b = el('button', 'copyall', 'Copy answer'); b.onclick = () => { post('copy', { code: m.text }); b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy answer'; }, 1200); }; d.appendChild(b);
         const save = el('button', 'copyall', 'Save answer to runbook'); save.onclick = () => post('saveRunbook', { text: m.text }); d.appendChild(save);
+        const keep = el('button', 'copyall', 'Save answer to memory'); keep.onclick = () => post('saveMemory', { text: m.text }); d.appendChild(keep);
+      }
+      if (m.remember) {
+        const box = el('div', 'remember'), yes = el('button', 'primary', 'Save to memory'), no = el('button', 'copyall', 'Dismiss');
+        box.setAttribute('role', 'group'); box.setAttribute('aria-label', 'Suggested memory');
+        yes.onclick = () => post('saveMemory', { text: m.remember }); no.onclick = () => box.remove();
+        box.append(el('b', '', 'Worth remembering?'), el('div', '', m.remember), yes, no); d.appendChild(box);
       }
       if (m.meta) d.appendChild(el('div', 'meta', m.meta));
       if (m.steps && m.steps.length) { const s = el('details', 'notes'); s.appendChild(el('summary', '', 'What it looked at (' + m.steps.length + ')')); for (const x of m.steps) s.appendChild(el('div', '', x)); d.appendChild(s); }

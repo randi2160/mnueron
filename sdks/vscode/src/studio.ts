@@ -96,7 +96,9 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<{ ok: true;
   const j = (await r.json().catch(() => ({}))) as Record<string, unknown>;
   if (!r.ok) {
     const extra = [j.reason && `reason=${j.reason}`, j.mode && `mode=${j.mode}`, j.request_id && `request=${j.request_id}`, r.headers.get('x-vercel-id') && `vercel=${r.headers.get('x-vercel-id')}`].filter(Boolean).join(' ');
-    return { ok: false, status: r.status, error: typeof j.error === 'string' ? j.error : `HTTP ${r.status}`, why: Array.isArray(j.why) ? (j.why as string[]) : undefined, detail: extra || undefined };
+    // Some routes send a code in `error` (memory_quota_exceeded) and the sentence for people in `message`.
+    const words = typeof j.error === 'string' && /^[a-z_]+$/.test(j.error) && typeof j.message === 'string' ? j.message : j.error;
+    return { ok: false, status: r.status, error: typeof words === 'string' ? words : `HTTP ${r.status}`, why: Array.isArray(j.why) ? (j.why as string[]) : undefined, detail: extra || undefined };
   }
   return { ok: true, data: j as T };
 }
@@ -246,6 +248,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       else if (m.type === 'apply' && typeof m.code === 'string') await this.apply(m.code);
       else if (m.type === 'copy' && typeof m.code === 'string') await vscode.env.clipboard.writeText(m.code);
       else if (m.type === 'saveRunbook' && typeof m.text === 'string') await this.saveRunbook(m.text);
+      else if (m.type === 'saveMemory' && typeof m.text === 'string') await this.saveMemory(m.text);
       else if (m.type === 'new') this.reset();
       else if (m.type === 'signin') void vscode.commands.executeCommand('mnueron.signIn');
       else if (m.type === 'history') void vscode.commands.executeCommand('mnueron.studio.openChat');
@@ -265,6 +268,29 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     if (!r.ok) { log(`runbook not saved: HTTP ${r.status} ${r.error}`); void vscode.window.showErrorMessage(`mnueron: the runbook wasn't saved. ${r.error}`); return; }
     log(`saved runbook ${r.data.id}`);
     void vscode.window.showInformationMessage(`mnueron: saved “${title}” to runbooks.`);
+  }
+
+  /**
+   * Save something to memory, in the active project. The person always sees
+   * what will be saved first: short text can be edited, a whole answer is confirmed.
+   */
+  async saveMemory(text: string): Promise<void> {
+    const t = text.trim();
+    if (!t) return;
+    const project = cfg().project || 'default';
+    let content: string | undefined;
+    if (t.length <= 600 && !t.includes('\n')) {
+      content = (await vscode.window.showInputBox({ title: `Save to memory in “${project}”`, prompt: 'Your other connected apps can find this, and everyone in your workspace can read it.', value: t, validateInput: (v) => (v.trim() ? undefined : 'Enter something to save.') }))?.trim();
+    } else {
+      const yes = await vscode.window.showInformationMessage(`Save this whole answer to memory in “${project}”?`, { modal: true, detail: `${t.slice(0, 500)}${t.length > 500 ? '…' : ''}\n\nEveryone in your workspace can read it.` }, 'Save');
+      if (yes === 'Save') content = t;
+    }
+    if (!content) return;
+    const r = await api<{ id: string }>('/api/memories', { method: 'POST', body: JSON.stringify({ content, namespace: project, tags: ['studio'], source: 'studio-vscode', ...(this.conversationId ? { source_ref: `studio:${this.conversationId}` } : {}) }) });
+    if (!r.ok) { log(`memory not saved: HTTP ${r.status} ${r.error}`); void vscode.window.showErrorMessage(`mnueron: the memory wasn't saved. ${r.error}`); return; }
+    log(`saved memory ${r.data.id}`);
+    void vscode.window.showInformationMessage(`mnueron: saved to memory in “${project}”.`);
+    void vscode.commands.executeCommand('mnueron.refreshSidebar');
   }
 
   /** Load a saved chat into the panel and continue it. */
@@ -706,8 +732,8 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       this.abort = new AbortController();
       let soFar = '';
       let liveTimer: ReturnType<typeof setTimeout> | undefined;
-      const r = await apiStream<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number }; notes?: { n: number; kind: string; source: string; date?: string; preview: string }[]; conversation_id?: string | null; mode?: { id: string; proposesChanges: boolean } | null }>('/api/studio/chat',
-        { request_id: randomUUID(), messages: this.history.map((h, i) => (i === this.history.length - 1 && opts.images?.length ? { ...h, images: opts.images } : h)), task, model, repository: repo, client: 'vscode', mode, ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) },
+      const r = await apiStream<{ text: string; model: { provider: string; modelId: string }; costMicros: number; billing: string; context: { used: number }; notes?: { n: number; kind: string; source: string; date?: string; preview: string }[]; conversation_id?: string | null; remember?: string; mode?: { id: string; proposesChanges: boolean } | null }>('/api/studio/chat',
+        { request_id: randomUUID(), messages: this.history.map((h, i) => (i === this.history.length - 1 && opts.images?.length ? { ...h, images: opts.images } : h)), task, model, repository: repo, client: 'vscode', mode, suggest_memory: true, ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) },
         (event, data) => {
           if (event === 'status' && data.stage === 'context') this.post({ type: 'progress', text: `Searched memory: ${data.notes} note${data.notes === 1 ? '' : 's'}…` });
           else if (event === 'status' && data.stage === 'model') this.post({ type: 'progress', text: `Writing with ${data.model ?? 'the model'}…` });
@@ -733,7 +759,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       this.history.push({ role: 'assistant', content: r.data.text });
       const cost = r.data.costMicros / 1e6;
       const meta = `${r.data.model.provider}/${r.data.model.modelId} · $${cost < 0.01 ? cost.toFixed(4) : cost.toFixed(2)}${r.data.billing === 'byok' ? ' on your OpenAI account' : ''} · ${r.data.context.used} notes`;
-      this.post({ type: 'assistant', html: renderAnswer(r.data.text), text: r.data.text, meta, notes: (r.data.notes ?? []).slice(0, 20) });
+      this.post({ type: 'assistant', html: renderAnswer(r.data.text), text: r.data.text, meta, notes: (r.data.notes ?? []).slice(0, 20), ...(typeof r.data.remember === 'string' ? { remember: r.data.remember } : {}) });
       // Multi-file changes: offer a review, never apply on their own.
       const parsed = parseChanges(r.data.text);
       this.pending = parsed.changes;

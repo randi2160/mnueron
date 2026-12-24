@@ -8,8 +8,10 @@
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
   let busy = false, pending = [], waiting = null, live = null, steps = null;
 
-  const PLACEHOLDER = { chat: 'Ask, plan or build anything…', ask: 'What do you want to understand?', plan: 'What should we plan?', build: 'Describe the change to build…', debug: "What's going wrong?", refactor: 'What should be cleaner?', review: 'What should I review?', test: 'What needs tests?', investigate: 'What should I find out in this project?', image: 'Describe the image…' };
-  const HINT = { investigate: 'Looks through this project by itself and changes nothing. Files it opens go to the AI model, with secrets masked.', image: 'Made with your own OpenAI key, and OpenAI bills you. Only this description is sent.' };
+  const PLACEHOLDER = { chat: 'Ask, plan or build anything…', ask: 'What do you want to understand?', plan: 'What should we plan?', build: 'Describe the change to build…', debug: "What's going wrong?", refactor: 'What should be cleaner?', review: 'What should I review?', test: 'What needs tests?', investigate: 'What should I find out in this project?', cowork: 'What should I fix, change or translate?', image: 'Describe the image…' };
+  const HINT = {
+    cowork: 'Works across this project and shows you every change before it is made. Files it opens go to the AI model, with secrets masked.',
+    investigate: 'Looks through this project by itself and changes nothing. Files it opens go to the AI model, with secrets masked.', image: 'Made with your own OpenAI key, and OpenAI bills you. Only this description is sent.' };
 
   // Follow new text only when the reader is already at the bottom.
   const nearEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 80;
@@ -143,6 +145,11 @@
       if (m.rejected.length) d.appendChild(el('div', '', 'Not applied: ' + m.rejected.map((x) => x.path + ' (' + x.reason + ')').join(', ')));
       add(d);
     },
+    applied(m) {
+      const d = el('div', 'meta', 'Applied to ' + m.files.length + (m.files.length === 1 ? ' file' : ' files') + ', not saved yet. '), b = el('button', 'pick', 'Undo');
+      b.onclick = () => post('undoChanges'); d.appendChild(b); add(d);
+    },
+    undone(m) { add(el('div', 'meta', 'Undid ' + m.count + (m.count === 1 ? ' file.' : ' files.') + (m.kept.length ? ' Left alone because they changed since: ' + m.kept.join(', ') + '.' : ''))); },
   };
   window.addEventListener('message', (ev) => { const m = ev.data; if (m && Object.prototype.hasOwnProperty.call(on, m.type)) on[m.type](m); });
   paintMode(document.body.dataset.mode || 'chat');

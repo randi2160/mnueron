@@ -17,6 +17,8 @@ export interface FileChange {
   path: string;
   lang: string;
   content: string;
+  /** Co-work: the file as it was when the change was made (null = it didn't exist). Absent = unknown. */
+  base?: string | null;
 }
 
 export interface ParsedChanges {
@@ -62,6 +64,16 @@ export function parseChanges(answer: string): ParsedChanges {
     changes = changes.slice(0, MAX_FILES);
   }
   return { changes, rejected };
+}
+
+/** Folders whose files can run by themselves (hooks, tasks, CI): co-work never edits them. */
+const PROTECTED = new Set([".git", ".vscode", ".husky", ".githooks", ".idea", "node_modules", "workflows"]);
+export function editablePath(raw: string): { ok: true; path: string } | { ok: false; reason: string } {
+  const c = checkPath(raw);
+  if (!c.ok) return c;
+  const parts = c.path.toLowerCase().split("/");
+  if (parts.some((s, i) => PROTECTED.has(s) && (s !== "workflows" || parts[i - 1] === ".github"))) return { ok: false, reason: "protected folder" };
+  return c;
 }
 
 /** Lines added and removed, for the review list. A simple line-multiset diff; good enough for a summary. Pure. */

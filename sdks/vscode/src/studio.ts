@@ -38,6 +38,8 @@ export const MODES = [
   { id: 'test', label: 'Test', wantsCode: true },
   // Looks through the project by itself with read-only tools (/api/studio/agent).
   { id: 'investigate', label: 'Investigate', wantsCode: false },
+  // Fixes, changes or translates code across files. Nothing is written until each diff is approved.
+  { id: 'cowork', label: 'Co-work', wantsCode: false },
   // Makes a picture with the workspace's own OpenAI key (/api/studio/images), not a chat answer.
   { id: 'image', label: 'Image', wantsCode: false },
 ] as const;
@@ -178,6 +180,8 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   private conversationId: string | null = null;
   /** File changes from the last answer, waiting for review. */
   private pending: FileChange[] = [];
+  /** The files the last review changed, so it can be undone in one go. */
+  private checkpoint: { path: string; uri: vscode.Uri; before: string; exists: boolean; after: string }[] = [];
   private busy = false;
   /** Pictures made in this panel, kept so Save can write them (they aren't stored on the server). */
   private readonly made = new Map<string, { data: string; prompt: string }>();
@@ -227,6 +231,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true, { useCode: m.useCode !== false, images: cleanImages(m.images), size: m.size, quality: m.quality });
       else if (m.type === 'mode' && typeof m.mode === 'string' && MODES.some((x) => x.id === m.mode)) { await this.context.globalState.update(MODE_KEY, m.mode); this.refreshStatus(); }
       else if (m.type === 'reviewChanges') await this.reviewChanges();
+      else if (m.type === 'undoChanges') await this.undoChanges();
       else if (m.type === 'saveImage' && typeof m.id === 'string') await this.saveImage(m.id);
       else if (m.type === 'stop') this.abort?.abort();
       else if (m.type === 'runTests') void vscode.commands.executeCommand('mnueron.studio.runTests');
@@ -279,14 +284,22 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     const chosen = await vscode.window.showQuickPick(items, { canPickMany: true, placeHolder: 'Choose the files to review (each opens as a diff before anything changes)' });
     if (!chosen || chosen.length === 0) return;
     let applied = 0;
+    let all = false;
+    const done: typeof this.checkpoint = [];
     for (const it of chosen) {
+      // Co-work knows what the file looked like when it made the change: never build on a different version.
+      if (it.change.base !== undefined && (it.change.base === null ? it.exists : !it.exists || it.before !== it.change.base)) {
+        void vscode.window.showWarningMessage(`mnueron: ${it.change.path} changed since Studio read it, so it was skipped. Ask again to redo it.`);
+        continue;
+      }
       const key = `${Date.now()}-${applied}-${it.label}`;
       proposals.set(key, it.change.content);
       const right = vscode.Uri.from({ scheme: PROPOSED_SCHEME, path: '/' + it.change.path, query: key });
       const left = it.exists ? it.uri : vscode.Uri.from({ scheme: PROPOSED_SCHEME, path: '/' + it.change.path, query: key + '-empty' });
       if (!it.exists) proposals.set(key + '-empty', '');
-      await vscode.commands.executeCommand('vscode.diff', left, right, `${it.change.path} ↔ Studio's change${it.exists ? '' : ' (new file)'}`, { preview: true, viewColumn: vscode.ViewColumn.One });
-      const pick = await vscode.window.showInformationMessage(`Apply Studio's change to ${it.change.path}?`, 'Apply', 'Skip', 'Stop');
+      if (!all) await vscode.commands.executeCommand('vscode.diff', left, right, `${it.change.path} ↔ Studio's change${it.exists ? '' : ' (new file)'}`, { preview: true, viewColumn: vscode.ViewColumn.One });
+      let pick: string | undefined = all ? 'Apply' : await vscode.window.showInformationMessage(`Apply Studio's change to ${it.change.path}?`, 'Apply', 'Skip', ...(chosen.length > 1 ? ['Apply all'] : []), 'Stop');
+      if (pick === 'Apply all') { all = true; pick = 'Apply'; }
       proposals.delete(key); proposals.delete(key + '-empty');
       if (pick === 'Stop' || pick === undefined) break;
       if (pick !== 'Apply') continue;
@@ -307,10 +320,40 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
         edit.createFile(it.uri, { ignoreIfExists: false });
         edit.insert(it.uri, new vscode.Position(0, 0), it.change.content);
       }
-      if (await vscode.workspace.applyEdit(edit)) { applied++; log(`applied Studio change to ${it.change.path}`); }
+      if (await vscode.workspace.applyEdit(edit)) { applied++; done.push({ path: it.change.path, uri: it.uri, before: it.before, exists: it.exists, after: it.change.content }); log(`applied Studio change to ${it.change.path}`); }
     }
     // Applied edits are left unsaved, so Ctrl+Z and the Source Control view can undo them.
+    if (applied) {
+      this.checkpoint = done;
+      this.pending = this.pending.filter((c) => !done.some((d) => d.path === c.path));
+      this.post({ type: 'applied', files: done.map((d) => d.path), left: this.pending.length });
+    }
     if (applied) void vscode.window.showInformationMessage(`mnueron: applied ${applied} file change(s). They're unsaved: review, then save.`);
+  }
+
+  /** Undo the last review: put each file back, unless it was edited since. */
+  async undoChanges(): Promise<void> {
+    if (!this.checkpoint.length) { void vscode.window.showInformationMessage('mnueron: there are no Studio changes to undo.'); return; }
+    const same = (a: string, b: string) => a.replace(/\r\n/g, '\n') === b.replace(/\r\n/g, '\n');
+    const kept: typeof this.checkpoint = [];
+    let undone = 0;
+    for (const it of [...this.checkpoint].reverse()) {
+      let ok = false;
+      try {
+        const doc = await vscode.workspace.openTextDocument(it.uri);
+        if (same(doc.getText(), it.after)) {
+          const edit = new vscode.WorkspaceEdit();
+          if (it.exists) edit.replace(it.uri, new vscode.Range(0, 0, doc.lineCount, 0), it.before);
+          else edit.deleteFile(it.uri, { ignoreIfNotExists: true });
+          ok = await vscode.workspace.applyEdit(edit);
+        }
+      } catch { /* gone or unreadable: leave it alone */ }
+      if (ok) undone++; else kept.push(it);
+    }
+    this.checkpoint = kept.reverse();
+    log(`undid ${undone} Studio change(s)${kept.length ? `; left ${kept.map((k) => k.path).join(', ')}` : ''}`);
+    this.post({ type: 'undone', count: undone, kept: kept.map((k) => k.path) });
+    if (kept.length) void vscode.window.showWarningMessage(`mnueron: left as they are because they changed since: ${kept.map((k) => k.path).join(', ')}.`);
   }
 
   /** Show Studio's code as a diff against the target (or cursor), then apply only on the user's yes. */
@@ -382,35 +425,41 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     return (MODES.find((x) => x.id === m)?.id ?? 'chat') as ModeId;
   }
 
-  /** Co-work, step 1: look through the project with read-only tools until the question is answered. */
-  async investigate(question: string, useCode = true): Promise<void> {
+  /** Investigate (read-only) or Co-work (also proposes edits, held in memory until they're approved). */
+  async runTask(kind: 'investigate' | 'cowork', question: string, useCode = true): Promise<void> {
     const folder = vscode.workspace.workspaceFolders?.[0];
     const stop = !folder || folder.uri.scheme !== 'file' ? 'Open a project folder first, so there is code to look through.'
       : !vscode.workspace.isTrusted ? 'Trust this workspace first. Studio only reads code in folders you trust.'
-      : !useCode ? 'Turn on “Use workspace code” in Options, so Studio may read this project.' : null;
+      : !useCode ? 'Turn on “Use workspace code” in Options, so Studio may read this project.'
+      : kind === 'cowork' && (vscode.workspace.textDocuments ?? []).some((d) => d.isDirty && d.uri.scheme === 'file') ? 'Save your open files first, so Studio works from your latest code.' : null;
     if (stop) { this.post({ type: 'error', text: stop }); return; }
     this.busy = true;
-    this.post({ type: 'user', text: question, mode: 'investigate' });
+    this.post({ type: 'user', text: question, mode: kind });
     this.post({ type: 'busy', on: true });
     this.post({ type: 'progress', text: 'Looking through your code…' });
     this.abort = new AbortController();
     const signal = this.abort.signal;
     let files: Promise<string[]> | undefined;
-    const tools = new WorkspaceTools(folder!.uri.fsPath, () => (files ??= Promise.resolve(vscode.workspace.findFiles(new vscode.RelativePattern(folder!, CODE_GLOB), EXCLUDE_GLOB, 5000)).then((u) => u.map((x) => vscode.workspace.asRelativePath(x, false)))));
+    const tools = new WorkspaceTools(folder!.uri.fsPath, () => (files ??= Promise.resolve(vscode.workspace.findFiles(new vscode.RelativePattern(folder!, CODE_GLOB), EXCLUDE_GLOB, 5000)).then((u) => u.map((x) => vscode.workspace.asRelativePath(x, false)))), kind === 'cowork');
+    const offer = () => {
+      this.pending = tools.changes();
+      if (this.pending.length) this.post({ type: 'changes', files: this.pending.map((c) => c.path), rejected: [] });
+    };
     const steps: string[] = [];
     const usd = (m: number) => `$${(m / 1e6).toFixed(m < 10_000 ? 4 : 2)}`;
-    log(`investigate in ${folder!.name}, limit $${cfg().taskBudgetUsd}`);
+    log(`${kind} in ${folder!.name}, limit $${cfg().taskBudgetUsd}`);
     try {
       const r = await investigate({
-        question, tools, signal, budgetMicros: Math.round(cfg().taskBudgetUsd * 1e6),
+        kind, question, tools, signal, budgetMicros: Math.round(cfg().taskBudgetUsd * 1e6),
         history: this.history.slice(-10),
         model: this.context.globalState.get<string>(MODEL_KEY) || undefined,
         step: (body) => api<AgentReply>('/api/studio/agent', { method: 'POST', signal, body: JSON.stringify({ ...body, client: 'vscode', repository: folder!.name, ...(this.conversationId ? { conversation_id: this.conversationId } : {}), ...(cfg().project ? { namespace: cfg().project } : {}) }) }),
         onActivity: (label, cost) => { steps.push(label); log(`  ${label}`); this.post({ type: 'activity', text: label }); this.post({ type: 'progress', text: `Working… ${usd(cost)} so far` }); },
       });
       if (!r.ok) {
-        log(`investigate failed: HTTP ${r.status} ${r.error} after ${usd(r.costMicros)}`);
+        log(`${kind} failed: HTTP ${r.status} ${r.error} after ${usd(r.costMicros)}`);
         this.post({ type: 'error', text: `${r.error}${r.costMicros ? ` This task cost ${usd(r.costMicros)}.` : ''}`, signIn: r.status === 401 });
+        if (tools.changes().length) { this.post({ type: 'error', text: 'It stopped before finishing. The changes proposed so far may be incomplete: check them carefully.' }); offer(); }
         return;
       }
       if (r.reply.conversation_id) this.conversationId = r.reply.conversation_id;
@@ -421,9 +470,10 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       if (r.limited) bits.push('stopped at the task limit');
       else if (r.reply.finishReason === 'length') bits.push('stopped at the length limit');
       this.post({ type: 'assistant', html: renderAnswer(r.reply.text), text: r.reply.text, meta: bits.join(' · '), steps, notes: r.notes.slice(0, 20) });
-      log(`investigate done: ${r.steps} steps, ${usd(r.costMicros)}, read ${[...tools.filesRead].join(', ') || 'nothing'}`);
+      if (kind === 'cowork') offer();
+      log(`${kind} done: ${r.steps} steps, ${usd(r.costMicros)}, read ${[...tools.filesRead].join(', ') || 'nothing'}`);
     } catch (e) {
-      log(`investigate error: ${(e as Error).message}`);
+      log(`${kind} error: ${(e as Error).message}`);
       this.post({ type: 'error', text: `Studio failed: ${(e as Error).message}` });
     } finally {
       this.abort = undefined;
@@ -495,9 +545,10 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       await this.makeImage(text.trim(), opts);
       return;
     }
-    if ((opts.mode ?? this.mode()) === 'investigate') {
-      if (opts.images?.length) { this.post({ type: 'error', text: "Investigate can't use images yet. Remove them, or use Debug." }); return; }
-      await this.investigate(text.trim(), opts.useCode !== false);
+    const taskKind = opts.mode ?? this.mode();
+    if (taskKind === 'investigate' || taskKind === 'cowork') {
+      if (opts.images?.length) { this.post({ type: 'error', text: "This mode can't use images yet. Remove them, or use Debug." }); return; }
+      await this.runTask(taskKind, text.trim(), opts.useCode !== false);
       return;
     }
     let content = text.trim();
@@ -669,6 +720,8 @@ export function registerStudio(context: vscode.ExtensionContext): StudioViewProv
     vscode.commands.registerCommand('mnueron.studio.newChat', () => provider.reset()),
     vscode.commands.registerCommand('mnueron.studio.image', () => provider.startMode('image')),
     vscode.commands.registerCommand('mnueron.studio.investigate', () => provider.startMode('investigate')),
+    vscode.commands.registerCommand('mnueron.studio.cowork', () => provider.startMode('cowork')),
+    vscode.commands.registerCommand('mnueron.studio.undoChanges', () => provider.undoChanges()),
     vscode.commands.registerCommand('mnueron.studio.showLog', () => out.show()),
     vscode.commands.registerCommand('mnueron.studio.runTests', () => runProjectTests(provider)),
     vscode.commands.registerCommand('mnueron.studio.openChat', async () => {

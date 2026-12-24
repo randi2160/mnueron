@@ -1,5 +1,5 @@
 /**
- * Co-work loop (Investigate): ask the model, run the read-only tools it asks
+ * Co-work loop: ask the model, run the tools it asks
  * for, send the results back, until it answers. Stops at the step or cost
  * limit with one closing answer; the server enforces the same limits from its
  * own ledger. No VS Code dependency, so it can be tested on its own.
@@ -36,16 +36,18 @@ export async function investigate(o: {
   signal: AbortSignal;
   budgetMicros: number;
   model?: string;
+  /** "cowork" may also propose edits; the default only reads. */
+  kind?: 'investigate' | 'cowork';
 }): Promise<AgentOutcome> {
   const taskId = randomUUID();
   const messages: Record<string, unknown>[] = [...o.history, { role: 'user', content: o.question }];
-  let cost = 0, steps = 0, finish = false;
+  let cost = 0, steps = 0, cutOff = 0, finish = false;
   let model = o.model, block: string | undefined;
   let notes: NonNullable<AgentReply['notes']> = [];
   for (;;) {
     if (o.signal.aborted) return { ok: false, status: 499, error: 'Stopped.', costMicros: cost };
     const r = await o.step({
-      request_id: randomUUID(), task_id: taskId, task_budget_micros: o.budgetMicros, messages, finish,
+      request_id: randomUUID(), task_id: taskId, kind: o.kind ?? 'investigate', task_budget_micros: o.budgetMicros, messages, finish,
       ...(model ? { model } : {}),
       // Memory is searched once; later steps send back what the first one found.
       ...(steps > 0 ? { use_memory: false } : {}), ...(block ? { context_block: block } : {}),
@@ -60,6 +62,12 @@ export async function investigate(o: {
     // Stay on one model: its reasoning can't be handed to another.
     model = r.data.model.modelId;
     const calls = finish ? [] : r.data.toolCalls ?? [];
+    // Cut off in the middle of a large edit: nothing ran. Ask for smaller pieces, twice at most.
+    if (!calls.length && !finish && r.data.finishReason === 'length' && !r.data.text.trim() && cutOff++ < 2) {
+      messages.push({ role: 'user', content: 'Your last reply was cut off because it was too long, and nothing in it was used. Continue in smaller edits.' });
+      if (steps >= MAX_STEPS || cost >= o.budgetMicros) finish = true;
+      continue;
+    }
     if (!calls.length) {
       if (!r.data.text.trim()) return { ok: false, status: 502, error: 'The model stopped without an answer. Try a narrower question.', costMicros: cost };
       return { ok: true, reply: r.data, costMicros: cost, steps, limited: finish, notes };

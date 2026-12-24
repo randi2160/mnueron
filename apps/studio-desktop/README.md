@@ -31,7 +31,26 @@ update feed (`build.publish` in package.json) come before public release.
 - `mnueron-studio://chat` style links open the app on that page.
 - No internet: a local "Can't reach Mnueron" page with Try again.
 
+## Co-work on a local folder
+
+In Studio, choose **Open folder**, then a mode:
+
+- **Investigate**: reads the project to answer a question. Changes nothing.
+- **Co-work**: proposes edits. **Review changes** opens the app's own window with every change; only the files you tick are saved.
+- **Fix until tests pass**: after one approval of the exact test command, saves changes, runs the tests (up to 6 times) and corrects itself.
+
+**Undo** puts back what the last task changed, except files edited since. Each task stops at about $0.50.
+
+The tools are shared with the VS Code extension: edit them in `sdks/vscode/src/runtime`, then `npm run sync`.
+
 ## Security
+
+Co-work is asked for by the page but decided by the app. The page can only
+request a task, a review or an undo, and only from `/studio`. The folder comes
+from the system's folder dialog and isn't remembered between launches. Changes
+and the test command are approved in local windows the website can't reach.
+Secret files, `.git`, hooks, CI workflows and links out of the folder are refused.
+
 
 Context isolation, sandbox and no Node in the page; the page sees only a
 read-only `window.mnueronDesktop` description. Camera, microphone,

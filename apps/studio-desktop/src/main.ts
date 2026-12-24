@@ -2,6 +2,7 @@
  * Mnueron Studio desktop (Electron). A focused window for Studio on
  * mnueron.com: the same account, allowance and saved chats as the web and
  * VS Code. Security: context isolation, sandbox, no Node in the page, a
+ * co-work only through the app's own approval windows (cowork-main.ts), a
  * navigation guard (only Mnueron's pages in the window; other links go to the
  * browser), no permission prompts granted except the clipboard, and a single
  * instance. Auto-update runs only in packaged builds with a publish feed.
@@ -9,10 +10,13 @@
 import { app, BrowserWindow, Menu, screen, session, shell, type MenuItemConstructorOptions } from 'electron';
 import { join } from 'node:path';
 
-import { APP_ORIGIN, appUrl, deepLinkTarget, isAppUrl, isExternalOpenable } from './nav';
+import { setupCowork } from './cowork-main';
+import type { Cowork } from './cowork';
+import { APP_ORIGIN, appUrl, deepLinkTarget, isAppUrl, isExternalOpenable, isStudioPage } from './nav';
 import { loadState, saveState } from './window-state';
 
 let win: BrowserWindow | null = null;
+let cowork: Cowork | null = null;
 const stateFile = () => join(app.getPath('userData'), 'window-state.json');
 
 function openExternal(url: string): void {
@@ -76,7 +80,10 @@ function createWindow(start = appUrl('studio')): void {
   win.on('resize', remember);
   win.on('move', remember);
   win.on('close', remember);
-  win.on('closed', () => { win = null; });
+  // Leaving Studio ends a running task: nobody would be watching it.
+  win.webContents.on('did-navigate', () => cowork?.stop());
+  win.webContents.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain && !isStudioPage(url)) cowork?.stop(); });
+  win.on('closed', () => { cowork?.stop(); win = null; });
 
   // Release check only (MNUERON_SMOKE=1): report what the page sees, then quit.
   if (process.env.MNUERON_SMOKE === '1') {
@@ -120,6 +127,7 @@ if (!app.requestSingleInstanceLock()) {
     // The page asks for nothing beyond the clipboard; deny camera, mic, location, notifications by default.
     session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'clipboard-sanitized-write'));
     buildMenu();
+    cowork = setupCowork(() => win);
     const link = process.argv.find((a) => a.startsWith('mnueron-studio:'));
     createWindow((link && deepLinkTarget(link)) || appUrl('studio'));
     // Updates: only packaged builds, and only once a publish feed is configured (founder approval).

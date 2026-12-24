@@ -33,6 +33,14 @@ export function isAppUrl(raw: string): boolean {
   return u.protocol === 'https:' && APP_HOSTS.has(u.hostname);
 }
 
+/** The one page that may ask for co-work. */
+export function isStudioPage(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    return u.origin === new URL(APP_ORIGIN).origin && !u.username && !u.password && u.pathname.replace(/\/$/, '') === '/studio';
+  } catch { return false; }
+}
+
 /** Links safe to hand to the OS browser: http(s) and mailto only, never file:, javascript: or custom schemes. */
 export function isExternalOpenable(raw: string): boolean {
   try {

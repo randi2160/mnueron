@@ -9,7 +9,7 @@ const APP_HOSTS = new Set(['www.mnueron.com', 'mnueron.com']);
 
 /** Pages inside the app, by name, for the menu and mnueron-studio:// links. */
 export const PAGES: Record<string, string> = {
-  studio: '/dashboard/studio',
+  studio: '/studio',
   chat: '/dashboard/chat',
   memories: '/dashboard/memories',
   meet: '/dashboard/meet',

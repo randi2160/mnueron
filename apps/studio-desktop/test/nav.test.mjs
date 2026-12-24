@@ -22,10 +22,10 @@ test('only http(s) and mailto links go to the browser', () => {
 
 test('deep links open known pages only', () => {
   assert.equal(nav.deepLinkTarget('mnueron-studio://chat'), 'https://www.mnueron.com/dashboard/chat');
-  assert.equal(nav.deepLinkTarget('mnueron-studio://studio'), 'https://www.mnueron.com/dashboard/studio');
+  assert.equal(nav.deepLinkTarget('mnueron-studio://studio'), 'https://www.mnueron.com/studio');
   assert.equal(nav.deepLinkTarget('mnueron-studio://evil.io'), null);
   assert.equal(nav.deepLinkTarget('https://www.mnueron.com/x'), null);
-  assert.equal(nav.appUrl('unknown'), 'https://www.mnueron.com/dashboard/studio');
+  assert.equal(nav.appUrl('unknown'), 'https://www.mnueron.com/studio');
 });
 
 test('window state: kept when visible, sizes clamped, off-screen positions dropped', () => {

@@ -23,7 +23,7 @@ export function panelHtml(o: { nonce: string; mode: string; modes: readonly { id
 <span class="end"><button id="new" class="icon" title="New task" aria-label="New task">${I.plus}</button><button id="history" class="icon" title="Saved chats" aria-label="Saved chats">${I.history}</button><button id="options" class="icon" title="Options" aria-label="Options" aria-expanded="false">${I.options}</button></span></header>
 <div id="notice" role="status"></div>
 <section id="start"><img class="logo" src="${logo}" alt=""><h1>What would you like to do?</h1><div id="quick">
-<button data-mode="investigate">${I.search} Investigate my code</button><button data-mode="cowork">${I.code} Fix or change code</button><button data-mode="debug">${I.bug} Explain an error</button><button data-do="history">${I.history} Continue a chat</button><button data-mode="image">${I.image} Generate an image</button></div></section>
+<button data-mode="investigate">${I.search} Investigate my code</button><button data-mode="cowork">${I.code} Fix or change code</button><button data-mode="fix">${I.bug} Fix until tests pass</button><button data-do="history">${I.history} Continue a chat</button><button data-mode="image">${I.image} Generate an image</button></div></section>
 <div id="log" aria-live="polite" hidden></div>
 <div id="composer"><div id="thumbs"></div><textarea id="q" rows="2" aria-label="Message"></textarea>
 <div class="row"><button id="attach" class="icon" title="Attach images (or paste, or drag them here)" aria-label="Attach images">${I.plus}</button><input type="file" id="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>

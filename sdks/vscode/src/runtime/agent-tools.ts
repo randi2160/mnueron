@@ -28,7 +28,7 @@ export class WorkspaceTools {
   masked = 0;
   readonly filesRead = new Set<string>();
   /** root: the workspace folder. list: its code files, relative with forward slashes. */
-  constructor(private readonly root: string, private readonly list: () => Promise<string[]>, private readonly canEdit = false) {}
+  constructor(private readonly root: string, private readonly list: () => Promise<string[]>, private readonly canEdit = false, private readonly fix?: { run: () => Promise<ToolResult>; locked: ReadonlySet<string> }) {}
 
   /** Proposed content by path. base: the file as it was, or null for a new file. */
   private readonly proposed = new Map<string, { base: string | null; content: string }>();
@@ -36,6 +36,16 @@ export class WorkspaceTools {
   /** The proposals, for review. A file edited back to what it was isn't a change. */
   changes(): FileChange[] {
     return [...this.proposed].filter(([, p]) => p.content !== p.base).map(([path, p]) => ({ path, lang: '', content: p.content, base: p.base }));
+  }
+
+  /** Everything touched so far, changed or not, for saving to disk. */
+  drafts(): { path: string; base: string | null; content: string }[] { return [...this.proposed].map(([path, p]) => ({ path, ...p })); }
+
+  /** Where a proposal may be written, checked again at that moment; null if it isn't allowed any more. */
+  async target(rel: string, isNew: boolean): Promise<string | null> {
+    if (!editablePath(rel).ok) return null;
+    if (isNew) return (await this.exists(rel)) === false ? path.join(await fs.realpath(this.root), ...rel.split('/')) : null;
+    return this.inside(rel);
   }
 
   /** The real path of a file inside the workspace, or null if it may not be read. */
@@ -126,6 +136,7 @@ export class WorkspaceTools {
         return { ok: true, label: `Read ${rel} (lines ${from}–${last} of ${lines.length})`, content: `${rel}, lines ${from}-${last} of ${lines.length}:\n${text}` };
       } catch { return refuse("That file couldn't be read.", `Couldn't read ${rel}`); }
     }
+    if (this.fix && call.name === 'run_tests') return this.fix.run();
     if (this.canEdit && (call.name === 'edit_file' || call.name === 'create_file')) return this.propose(call.name, a);
     return refuse('There is no such tool.', `Refused an unknown tool: ${String(call.name).slice(0, 40)}`);
   }
@@ -135,6 +146,8 @@ export class WorkspaceTools {
     const checked = editablePath(typeof a.path === 'string' ? a.path : '');
     if (!checked.ok) return refuse(`That path can't be changed: ${checked.reason}.`, `Not allowed: ${String(a.path).slice(0, 120)} (${checked.reason})`);
     let rel = checked.path;
+    // These decide what the approved test command does, so they stay as the developer approved them.
+    if (this.fix?.locked.has(rel.split('/').pop()!.toLowerCase())) return refuse('That file sets how the tests run, so it stays as it is in this mode. Tell the user if it needs changing.', `Not allowed: ${rel} (sets how tests run)`);
     const no = (why: string, label = why) => refuse(why, `${label}: ${rel}`);
     if (!this.proposed.has(rel) && this.proposed.size >= MAX_FILES) return no(`One task can change at most ${MAX_FILES} files. Finish with what you have.`, 'Too many files');
 

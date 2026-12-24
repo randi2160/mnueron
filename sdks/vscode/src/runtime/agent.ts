@@ -37,7 +37,7 @@ export async function investigate(o: {
   budgetMicros: number;
   model?: string;
   /** "cowork" may also propose edits; the default only reads. */
-  kind?: 'investigate' | 'cowork';
+  kind?: 'investigate' | 'cowork' | 'fix';
 }): Promise<AgentOutcome> {
   const taskId = randomUUID();
   const messages: Record<string, unknown>[] = [...o.history, { role: 'user', content: o.question }];

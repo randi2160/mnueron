@@ -20,6 +20,7 @@ import { lineStats, parseChanges, type FileChange } from './runtime/changes.js';
 import { gatherWorkspaceContext } from './runtime/context.js';
 import { investigate, type AgentReply } from './runtime/agent.js';
 import { WorkspaceTools } from './runtime/agent-tools.js';
+import { ConflictError, Fixer, type SavedFile } from './runtime/fixer.js';
 import { esc, markdown } from './runtime/markdown.js';
 import { panelHtml } from './runtime/panel-html.js';
 import { isSvgBlock, svgDataUrl } from './runtime/visuals.js';
@@ -40,6 +41,8 @@ export const MODES = [
   { id: 'investigate', label: 'Investigate', wantsCode: false },
   // Fixes, changes or translates code across files. Nothing is written until each diff is approved.
   { id: 'cowork', label: 'Co-work', wantsCode: false },
+  // Changes code, runs the approved tests and corrects itself. Asks once, up front.
+  { id: 'fix', label: 'Fix until tests pass', wantsCode: false },
   // Makes a picture with the workspace's own OpenAI key (/api/studio/images), not a chat answer.
   { id: 'image', label: 'Image', wantsCode: false },
 ] as const;
@@ -181,7 +184,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   /** File changes from the last answer, waiting for review. */
   private pending: FileChange[] = [];
   /** The files the last review changed, so it can be undone in one go. */
-  private checkpoint: { path: string; uri: vscode.Uri; before: string; exists: boolean; after: string }[] = [];
+  private checkpoint: { path: string; uri: vscode.Uri; before: string; exists: boolean; after: string; /** Already saved to disk by Fix until tests pass: the original bytes. */ original?: Buffer | null }[] = [];
   private busy = false;
   /** Pictures made in this panel, kept so Save can write them (they aren't stored on the server). */
   private readonly made = new Map<string, { data: string; prompt: string }>();
@@ -194,6 +197,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
   constructor(private readonly context: vscode.ExtensionContext) {
     context.subscriptions.push(this.index);
     this.lastEditor = vscode.window.activeTextEditor;
+    void this.loadBackup();
     context.subscriptions.push(vscode.window.onDidChangeActiveTextEditor((e) => { if (e) this.lastEditor = e; }));
   }
 
@@ -231,6 +235,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       if (m.type === 'send' && typeof m.text === 'string') await this.send(m.text, m.withSelection === true, { useCode: m.useCode !== false, images: cleanImages(m.images), size: m.size, quality: m.quality });
       else if (m.type === 'mode' && typeof m.mode === 'string' && MODES.some((x) => x.id === m.mode)) { await this.context.globalState.update(MODE_KEY, m.mode); this.refreshStatus(); }
       else if (m.type === 'reviewChanges') await this.reviewChanges();
+      else if (m.type === 'viewChanges') await this.viewChanges();
       else if (m.type === 'undoChanges') await this.undoChanges();
       else if (m.type === 'saveImage' && typeof m.id === 'string') await this.saveImage(m.id);
       else if (m.type === 'stop') this.abort?.abort();
@@ -325,6 +330,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     // Applied edits are left unsaved, so Ctrl+Z and the Source Control view can undo them.
     if (applied) {
       this.checkpoint = done;
+      void this.saveBackup([]);
       this.pending = this.pending.filter((c) => !done.some((d) => d.path === c.path));
       this.post({ type: 'applied', files: done.map((d) => d.path), left: this.pending.length });
     }
@@ -340,6 +346,16 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     for (const it of [...this.checkpoint].reverse()) {
       let ok = false;
       try {
+        if (it.original !== undefined) {
+          // Saved to disk by the task: put the exact original bytes back, unless it was edited since.
+          const now = Buffer.from(await vscode.workspace.fs.readFile(it.uri)).toString('utf8');
+          if (now === it.after && !this.isDirty(it.uri.fsPath)) {
+            if (it.original === null) await vscode.workspace.fs.delete(it.uri); else await vscode.workspace.fs.writeFile(it.uri, it.original);
+            ok = true;
+          }
+          if (ok) undone++; else kept.push(it);
+          continue;
+        }
         const doc = await vscode.workspace.openTextDocument(it.uri);
         if (same(doc.getText(), it.after)) {
           const edit = new vscode.WorkspaceEdit();
@@ -347,10 +363,11 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
           else edit.deleteFile(it.uri, { ignoreIfNotExists: true });
           ok = await vscode.workspace.applyEdit(edit);
         }
-      } catch { /* gone or unreadable: leave it alone */ }
+      } catch { if (it.original !== undefined) { kept.push(it); continue; } /* gone or unreadable: leave it alone */ }
       if (ok) undone++; else kept.push(it);
     }
     this.checkpoint = kept.reverse();
+    await this.saveBackup(kept.filter((k) => k.original !== undefined).map((k) => ({ path: k.path, before: k.original!, after: k.after })));
     log(`undid ${undone} Studio change(s)${kept.length ? `; left ${kept.map((k) => k.path).join(', ')}` : ''}`);
     this.post({ type: 'undone', count: undone, kept: kept.map((k) => k.path) });
     if (kept.length) void vscode.window.showWarningMessage(`mnueron: left as they are because they changed since: ${kept.map((k) => k.path).join(', ')}.`);
@@ -425,14 +442,64 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     return (MODES.find((x) => x.id === m)?.id ?? 'chat') as ModeId;
   }
 
-  /** Investigate (read-only) or Co-work (also proposes edits, held in memory until they're approved). */
-  async runTask(kind: 'investigate' | 'cowork', question: string, useCode = true): Promise<void> {
+  private isDirty(full: string): boolean {
+    return (vscode.workspace.textDocuments ?? []).some((d) => d.isDirty && d.uri.scheme === 'file' && d.uri.fsPath.toLowerCase() === full.toLowerCase());
+  }
+
+  /** The originals of files a task saved, kept in VS Code's own storage so Undo works after a restart. */
+  private backupFile(): vscode.Uri | undefined {
+    return this.context.storageUri ? vscode.Uri.joinPath(this.context.storageUri, 'studio-undo.json') : undefined;
+  }
+
+  private async saveBackup(files: SavedFile[]): Promise<void> {
+    const f = this.backupFile();
+    if (!f) return;
+    if (!files.length) { try { await vscode.workspace.fs.delete(f); } catch { /* none */ } return; }
+    await vscode.workspace.fs.createDirectory(this.context.storageUri!);
+    await vscode.workspace.fs.writeFile(f, Buffer.from(JSON.stringify(files.map((x) => ({ path: x.path, before: x.before?.toString('base64') ?? null, after: x.after }))), 'utf8'));
+  }
+
+  private toCheckpoint(files: SavedFile[]): typeof this.checkpoint {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+    return root ? files.map((x) => ({ path: x.path, uri: vscode.Uri.joinPath(root, ...x.path.split('/')), before: x.before?.toString('utf8') ?? '', exists: x.before !== null, after: x.after, original: x.before })) : [];
+  }
+
+  private async loadBackup(): Promise<void> {
+    const f = this.backupFile();
+    if (!f) return;
+    try {
+      const raw = JSON.parse(Buffer.from(await vscode.workspace.fs.readFile(f)).toString('utf8')) as { path: string; before: string | null; after: string }[];
+      if (!this.checkpoint.length) this.checkpoint = this.toCheckpoint(raw.map((x) => ({ path: x.path, before: x.before === null ? null : Buffer.from(x.before, 'base64'), after: x.after })));
+    } catch { /* nothing to undo */ }
+  }
+
+  /** Show what the last task changed, one file at a time, against how it was before. */
+  async viewChanges(): Promise<void> {
+    if (!this.checkpoint.length) { void vscode.window.showInformationMessage('mnueron: there are no Studio changes to show.'); return; }
+    const pick = await vscode.window.showQuickPick(this.checkpoint.map((c) => { const s = lineStats(c.before, c.after); return { label: c.path, description: c.exists ? `+${s.added} −${s.removed}` : 'new file', c }; }), { placeHolder: 'Which file?' });
+    if (!pick) return;
+    const key = `${Date.now()}-before`;
+    proposals.set(key, pick.c.before);
+    await vscode.commands.executeCommand('vscode.diff', vscode.Uri.from({ scheme: PROPOSED_SCHEME, path: '/' + pick.c.path, query: key }), pick.c.uri, `${pick.c.path}: before ↔ now`, { preview: true, viewColumn: vscode.ViewColumn.One });
+  }
+
+  /** Investigate (read-only) or Co-work (also proposes edits, held in memory until they're approved),
+   *  or Fix until tests pass (saves edits and runs one command, both allowed up front). */
+  async runTask(kind: 'investigate' | 'cowork' | 'fix', question: string, useCode = true): Promise<void> {
     const folder = vscode.workspace.workspaceFolders?.[0];
     const stop = !folder || folder.uri.scheme !== 'file' ? 'Open a project folder first, so there is code to look through.'
       : !vscode.workspace.isTrusted ? 'Trust this workspace first. Studio only reads code in folders you trust.'
       : !useCode ? 'Turn on “Use workspace code” in Options, so Studio may read this project.'
-      : kind === 'cowork' && (vscode.workspace.textDocuments ?? []).some((d) => d.isDirty && d.uri.scheme === 'file') ? 'Save your open files first, so Studio works from your latest code.' : null;
+      : kind !== 'investigate' && (vscode.workspace.textDocuments ?? []).some((d) => d.isDirty && d.uri.scheme === 'file') ? 'Save your open files first, so Studio works from your latest code.' : null;
     if (stop) { this.post({ type: 'error', text: stop }); return; }
+    let command: string | undefined;
+    if (kind === 'fix') {
+      command = await findTestCommand(folder!);
+      const choice = command && await vscode.window.showWarningMessage(`Let Studio change files in ${folder!.name} and run "${command}"?`, { modal: true, detail: `For this task only, Studio saves its changes to your files and runs this command up to 6 times, on this computer with your permissions. The tests will run code you haven't reviewed yet.\n\nYou can view the changes afterwards and undo them all.` }, 'Allow', 'Edit command');
+      if (choice === 'Edit command') command = (await vscode.window.showInputBox({ prompt: 'Command to run the tests. Studio may then change files and run it, up to 6 times.', value: command }))?.trim();
+      else if (choice !== 'Allow') command = undefined;
+      if (!command) { this.post({ type: 'error', text: 'Not started: Studio needs your OK to change files and run the tests.' }); return; }
+    }
     this.busy = true;
     this.post({ type: 'user', text: question, mode: kind });
     this.post({ type: 'busy', on: true });
@@ -440,7 +507,25 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
     this.abort = new AbortController();
     const signal = this.abort.signal;
     let files: Promise<string[]> | undefined;
-    const tools = new WorkspaceTools(folder!.uri.fsPath, () => (files ??= Promise.resolve(vscode.workspace.findFiles(new vscode.RelativePattern(folder!, CODE_GLOB), EXCLUDE_GLOB, 5000)).then((u) => u.map((x) => vscode.workspace.asRelativePath(x, false)))), kind === 'cowork');
+    const tools = new WorkspaceTools(folder!.uri.fsPath, () => (files ??= Promise.resolve(vscode.workspace.findFiles(new vscode.RelativePattern(folder!, CODE_GLOB), EXCLUDE_GLOB, 5000)).then((u) => u.map((x) => vscode.workspace.asRelativePath(x, false)))), kind !== 'investigate',
+      kind === 'fix' ? { run: () => fixer!.runTests(), locked: LOCKED } : undefined);
+    const fixer: Fixer | null = kind !== 'fix' ? null : new Fixer(tools, {
+      command: command!, signal, isDirty: (f) => this.isDirty(f), backup: (f) => this.saveBackup(f),
+      run: async () => {
+        this.post({ type: 'progress', text: `Running ${command}…` });
+        testOut.appendLine(`\n$ ${command}   (Studio, in ${folder!.uri.fsPath})`);
+        return runTests(command!, folder!.uri.fsPath, { onOutput: (c) => testOut.append(c), signal });
+      },
+    });
+    /** What is really on disk and what the last run really said. */
+    const report = () => {
+      if (!fixer) return;
+      const saved = fixer.saved();
+      if (saved.length) this.checkpoint = this.toCheckpoint(saved);
+      const v = fixer.verdict(), tests = fixer.changedTests();
+      this.post({ type: 'tested', ok: v.ok, text: v.text, files: saved.map((s) => s.path), tests });
+      log(`fix: ${v.text} changed ${saved.map((s) => s.path).join(', ') || 'nothing'}`);
+    };
     const offer = () => {
       this.pending = tools.changes();
       if (this.pending.length) this.post({ type: 'changes', files: this.pending.map((c) => c.path), rejected: [] });
@@ -459,9 +544,11 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       if (!r.ok) {
         log(`${kind} failed: HTTP ${r.status} ${r.error} after ${usd(r.costMicros)}`);
         this.post({ type: 'error', text: `${r.error}${r.costMicros ? ` This task cost ${usd(r.costMicros)}.` : ''}`, signIn: r.status === 401 });
-        if (tools.changes().length) { this.post({ type: 'error', text: 'It stopped before finishing. The changes proposed so far may be incomplete: check them carefully.' }); offer(); }
+        if (fixer) { if (fixer.runs || fixer.saved().length) report(); }
+        else if (tools.changes().length) { this.post({ type: 'error', text: 'It stopped before finishing. The changes proposed so far may be incomplete: check them carefully.' }); offer(); }
         return;
       }
+      if (fixer) await fixer.finish();
       if (r.reply.conversation_id) this.conversationId = r.reply.conversation_id;
       this.history.push({ role: 'user', content: question }, { role: 'assistant', content: r.reply.text });
       this.history = this.history.slice(-MAX_HISTORY);
@@ -471,10 +558,12 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       else if (r.reply.finishReason === 'length') bits.push('stopped at the length limit');
       this.post({ type: 'assistant', html: renderAnswer(r.reply.text), text: r.reply.text, meta: bits.join(' · '), steps, notes: r.notes.slice(0, 20) });
       if (kind === 'cowork') offer();
+      report();
       log(`${kind} done: ${r.steps} steps, ${usd(r.costMicros)}, read ${[...tools.filesRead].join(', ') || 'nothing'}`);
     } catch (e) {
       log(`${kind} error: ${(e as Error).message}`);
-      this.post({ type: 'error', text: `Studio failed: ${(e as Error).message}` });
+      this.post({ type: 'error', text: e instanceof ConflictError ? e.message : `Studio failed: ${(e as Error).message}` });
+      if (fixer && (fixer.runs || fixer.saved().length)) report();
     } finally {
       this.abort = undefined;
       this.busy = false;
@@ -546,7 +635,7 @@ export class StudioViewProvider implements vscode.WebviewViewProvider {
       return;
     }
     const taskKind = opts.mode ?? this.mode();
-    if (taskKind === 'investigate' || taskKind === 'cowork') {
+    if (taskKind === 'investigate' || taskKind === 'cowork' || taskKind === 'fix') {
       if (opts.images?.length) { this.post({ type: 'error', text: "This mode can't use images yet. Remove them, or use Debug." }); return; }
       await this.runTask(taskKind, text.trim(), opts.useCode !== false);
       return;
@@ -721,6 +810,7 @@ export function registerStudio(context: vscode.ExtensionContext): StudioViewProv
     vscode.commands.registerCommand('mnueron.studio.image', () => provider.startMode('image')),
     vscode.commands.registerCommand('mnueron.studio.investigate', () => provider.startMode('investigate')),
     vscode.commands.registerCommand('mnueron.studio.cowork', () => provider.startMode('cowork')),
+    vscode.commands.registerCommand('mnueron.studio.fixTests', () => provider.startMode('fix')),
     vscode.commands.registerCommand('mnueron.studio.undoChanges', () => provider.undoChanges()),
     vscode.commands.registerCommand('mnueron.studio.showLog', () => out.show()),
     vscode.commands.registerCommand('mnueron.studio.runTests', () => runProjectTests(provider)),
@@ -749,6 +839,21 @@ export function registerStudio(context: vscode.ExtensionContext): StudioViewProv
 }
 
 const testOut = vscode.window.createOutputChannel('Mnueron Tests');
+/** Files that decide what the test command does. */
+const LOCKED: ReadonlySet<string> = new Set([...DETECT_FILES.map((f) => f.toLowerCase()), 'package-lock.json', 'makefile']);
+
+/** The folder's test command, or the one the developer types. */
+async function findTestCommand(folder: vscode.WorkspaceFolder): Promise<string | undefined> {
+  const files: Record<string, string | undefined> = {};
+  for (const name of DETECT_FILES) {
+    try {
+      const bytes = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(folder.uri, name));
+      files[name] = name === 'package.json' || name === 'pyproject.toml' ? new TextDecoder().decode(bytes) : '';
+    } catch { /* not there */ }
+  }
+  const found = detectTestCommand(files)?.command;
+  return found ?? (await vscode.window.showInputBox({ prompt: `No test command found in ${folder.name}. Which command runs its tests?`, placeHolder: 'e.g. npm test' }))?.trim() ?? undefined;
+}
 
 /**
  * Run the project's tests after the developer confirms the exact command,
@@ -759,19 +864,8 @@ async function runProjectTests(provider: StudioViewProvider): Promise<void> {
   const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) { void vscode.window.showWarningMessage('mnueron: open a project folder first.'); return; }
   if (!vscode.workspace.isTrusted) { void vscode.window.showWarningMessage('mnueron: trust this workspace before running its tests.'); return; }
-  const files: Record<string, string | undefined> = {};
-  for (const name of DETECT_FILES) {
-    try {
-      const bytes = await vscode.workspace.fs.readFile(vscode.Uri.joinPath(folder.uri, name));
-      files[name] = name === 'package.json' || name === 'pyproject.toml' ? new TextDecoder().decode(bytes) : '';
-    } catch { /* not there */ }
-  }
-  const found = detectTestCommand(files);
-  let command = found?.command;
-  if (!command) {
-    command = await vscode.window.showInputBox({ prompt: `No test command found in ${folder.name}. Which command runs its tests?`, placeHolder: 'e.g. npm test' });
-    if (!command) return;
-  }
+  let command = await findTestCommand(folder);
+  if (!command) return;
   const choice = await vscode.window.showWarningMessage(`Run "${command}" in ${folder.name}?`, { modal: true, detail: 'It runs on this computer with your permissions, in the project folder.' }, 'Run', 'Edit command');
   if (choice === 'Edit command') {
     command = await vscode.window.showInputBox({ prompt: 'Command to run the tests', value: command });
@@ -791,7 +885,8 @@ async function runProjectTests(provider: StudioViewProvider): Promise<void> {
   log(`tests: "${command}" exit ${run.exitCode} in ${secs}s`);
   if (run.exitCode === 0) { void vscode.window.showInformationMessage(`mnueron: tests passed (${secs}s).`); return; }
   const summary = failureSummary(run.output);
-  const pick = await vscode.window.showErrorMessage(`mnueron: tests failed${run.timedOut ? ' (timed out)' : ''}. Ask Studio to find the cause?`, 'Ask Studio to fix', 'Show output');
+  const pick = await vscode.window.showErrorMessage(`mnueron: tests failed${run.timedOut ? ' (timed out)' : ''}. Ask Studio to find the cause?`, 'Fix until they pass', 'Ask Studio to fix', 'Show output');
+  if (pick === 'Fix until they pass') { provider.openPanel(); await provider.send('Fix the failing tests.', false, { mode: 'fix' }); return; }
   if (pick === 'Show output') { testOut.show(); return; }
   if (pick !== 'Ask Studio to fix') return;
   provider.openPanel();

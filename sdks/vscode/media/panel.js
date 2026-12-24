@@ -8,8 +8,9 @@
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
   let busy = false, pending = [], waiting = null, live = null, steps = null;
 
-  const PLACEHOLDER = { chat: 'Ask, plan or build anything…', ask: 'What do you want to understand?', plan: 'What should we plan?', build: 'Describe the change to build…', debug: "What's going wrong?", refactor: 'What should be cleaner?', review: 'What should I review?', test: 'What needs tests?', investigate: 'What should I find out in this project?', cowork: 'What should I fix, change or translate?', image: 'Describe the image…' };
+  const PLACEHOLDER = { chat: 'Ask, plan or build anything…', ask: 'What do you want to understand?', plan: 'What should we plan?', build: 'Describe the change to build…', debug: "What's going wrong?", refactor: 'What should be cleaner?', review: 'What should I review?', test: 'What needs tests?', investigate: 'What should I find out in this project?', cowork: 'What should I fix, change or translate?', fix: 'What should work when I finish? For example: fix the failing tests', image: 'Describe the image…' };
   const HINT = {
+    fix: 'Asks once, then changes files, runs your tests and corrects itself, up to 6 runs. You can undo it all. Files it opens go to the AI model, with secrets masked.',
     cowork: 'Works across this project and shows you every change before it is made. Files it opens go to the AI model, with secrets masked.',
     investigate: 'Looks through this project by itself and changes nothing. Files it opens go to the AI model, with secrets masked.', image: 'Made with your own OpenAI key, and OpenAI bills you. Only this description is sent.' };
 
@@ -148,6 +149,15 @@
     applied(m) {
       const d = el('div', 'meta', 'Applied to ' + m.files.length + (m.files.length === 1 ? ' file' : ' files') + ', not saved yet. '), b = el('button', 'pick', 'Undo');
       b.onclick = () => post('undoChanges'); d.appendChild(b); add(d);
+    },
+    tested(m) {
+      const d = el('div', 'code'), bar = el('div', 'bar'), body = el('div', 'tested', (m.ok ? '✓ ' : '✗ ') + m.text);
+      body.dataset.ok = String(m.ok);
+      bar.appendChild(el('span', '', m.files.length ? 'Saved changes to ' + m.files.length + (m.files.length === 1 ? ' file' : ' files') : 'No files changed'));
+      if (m.files.length) for (const [t, type] of [['View changes', 'viewChanges'], ['Undo', 'undoChanges']]) { const b = el('button', '', t); b.onclick = () => post(type); bar.appendChild(b); }
+      d.append(bar, body);
+      if (m.tests.length) d.appendChild(el('div', 'tested', 'It also changed tests, so check these: ' + m.tests.join(', ')));
+      add(d, true);
     },
     undone(m) { add(el('div', 'meta', 'Undid ' + m.count + (m.count === 1 ? ' file.' : ' files.') + (m.kept.length ? ' Left alone because they changed since: ' + m.kept.join(', ') + '.' : ''))); },
   };

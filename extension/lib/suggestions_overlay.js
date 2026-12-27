@@ -154,7 +154,7 @@
       document.body.appendChild(card);
     }
     positionCard(card, target);
-    card.innerHTML = renderCard(payload);
+    card.replaceChildren(renderCard(payload));
     bindCardActions(card, target);
   }
 
@@ -163,22 +163,43 @@
     if (card) card.remove();
   }
 
+  // Only literal markup belongs here. Set all dynamic fields through DOM properties.
+  function layout(parts) {
+    if (!Object.isFrozen(parts) || parts.length !== 1) throw new Error("Expected static layout");
+    const fragment = document.createDocumentFragment();
+    const body = new DOMParser().parseFromString(parts[0], "text/html").body;
+    fragment.append(...body.childNodes);
+    return fragment;
+  }
+
+  function hostedBase(value) {
+    try {
+      const url = new URL(value);
+      if (!url.username && !url.password && (url.protocol === "https:" ||
+          (url.protocol === "http:" && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)))) {
+        return url.href.replace(/\/$/, "");
+      }
+    } catch { /* invalid setting */ }
+    return DEFAULT_HOSTED_BASE;
+  }
+
   function renderCard(payload) {
     if (payload.state === "loading") {
-      return `<div style="display:flex;align-items:center;gap:8px;color:#6366f1;">
+      return layout`<div style="display:flex;align-items:center;gap:8px;color:#6366f1;">
         <span style="display:inline-block;width:14px;height:14px;border:2px solid #c7d2fe;border-top-color:#6366f1;border-radius:50%;animation:mnueron-spin 0.8s linear infinite;"></span>
         Searching mnueron…
       </div>
       <style>@keyframes mnueron-spin{to{transform:rotate(360deg)}}</style>`;
     }
     if (payload.state === "error") {
-      return `<div style="color:#dc2626;font-size:12px;">⚠ ${escapeHtml(payload.message)}</div>`;
+      const error = document.createElement("div");
+      error.style.cssText = "color:#dc2626;font-size:12px;";
+      error.textContent = "⚠ " + payload.message;
+      return error;
     }
     if (payload.state === "onboarding") {
-      const host = payload.hostedUrl || DEFAULT_HOSTED_BASE;
-      const tokenUrl = `${host}/account-settings/tokens`;
-      const hostLabel = host.replace(/^https?:\/\//, "");
-      return `
+      const host = hostedBase(payload.hostedUrl);
+      const setup = layout`
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
           <strong style="font-size:13px;color:#1e293b;">📚 mnueron — one-time setup</strong>
           <button id="mnueron-close" style="background:none;border:0;cursor:pointer;color:#94a3b8;font-size:16px;line-height:1;">×</button>
@@ -189,7 +210,7 @@
         <ol style="padding-left:18px;margin:0 0 12px 0;font-size:12px;line-height:1.55;color:#334155;">
           <li style="margin-bottom:8px;">
             <strong>Get your token.</strong>
-            Open <a href="${escapeHtml(tokenUrl)}" target="_blank" style="color:#7c3aed;text-decoration:none;border-bottom:1px solid #c4b5fd;">${escapeHtml(hostLabel)}/account-settings/tokens</a>
+            Open <a target="_blank" rel="noopener noreferrer" style="color:#7c3aed;text-decoration:none;border-bottom:1px solid #c4b5fd;"></a>
             → "New token". Copy the value (starts with <code style="background:#f1f5f9;padding:1px 4px;border-radius:3px;font-size:11px;">mnu_</code>). You only see it once.
           </li>
           <li style="margin-bottom:8px;">
@@ -203,34 +224,44 @@
         </ol>
         <div style="display:flex;gap:6px;align-items:center;">
           <button data-act="open-options" style="padding:5px 10px;font-size:12px;background:#7c3aed;color:white;border:0;border-radius:4px;cursor:pointer;font-weight:500;">Open mnueron Options</button>
-          <a href="${escapeHtml(tokenUrl)}" target="_blank" style="padding:5px 10px;font-size:12px;background:white;color:#7c3aed;border:1px solid #c4b5fd;border-radius:4px;cursor:pointer;text-decoration:none;">Get a token →</a>
+          <a target="_blank" rel="noopener noreferrer" style="padding:5px 10px;font-size:12px;background:white;color:#7c3aed;border:1px solid #c4b5fd;border-radius:4px;cursor:pointer;text-decoration:none;">Get a token →</a>
           <span style="margin-left:auto;font-size:10px;color:#94a3b8;">One-time setup</span>
         </div>`;
+      const links = setup.querySelectorAll("a");
+      for (const link of links) link.href = host + "/account-settings/tokens";
+      links[0].textContent = links[0].href.replace(/^https?:\/\//, "");
+      return setup;
     }
     const { intent, suggestions } = payload.result;
-    let html = `<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:11px;color:#64748b;">
-      <span><strong style="color:#1e293b;">📚 mnueron</strong> · ${intent.kind} ${(intent.confidence * 100).toFixed(0)}%</span>
+    const result = layout`<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:11px;color:#64748b;">
+      <span><strong style="color:#1e293b;">📚 mnueron</strong> · </span>
       <button id="mnueron-close" style="background:none;border:0;cursor:pointer;color:#94a3b8;font-size:14px;">×</button>
     </div>`;
+    result.querySelector("span").append(intent.kind + " " + (intent.confidence * 100).toFixed(0) + "%");
     for (const s of suggestions) {
       const confColor = s.confidence >= 0.85 ? "#059669" : s.confidence >= 0.7 ? "#d97706" : "#64748b";
       const kindIcon = s.kind === "runbook" ? "✨" : "📌";
-      html += `<div data-suggestion-id="${escapeHtml(s.id)}" style="border:1px solid #e2e8f0;border-radius:8px;padding:8px;margin-bottom:8px;">
-        <div style="font-size:10px;color:#64748b;margin-bottom:4px;">
-          ${kindIcon} ${s.kind} · <span style="color:${confColor};font-weight:600;">${(s.confidence * 100).toFixed(0)}%</span>
-          ${s.namespace ? ` · ${escapeHtml(s.namespace)}` : ""}
-        </div>
-        <div style="font-size:12px;line-height:1.5;color:#334155;margin-bottom:6px;max-height:80px;overflow:hidden;">
-          ${escapeHtml(s.content.slice(0, 200))}${s.content.length > 200 ? "…" : ""}
-        </div>
+      const item = layout`<div style="border:1px solid #e2e8f0;border-radius:8px;padding:8px;margin-bottom:8px;">
+        <div style="font-size:10px;color:#64748b;margin-bottom:4px;"></div>
+        <div style="font-size:12px;line-height:1.5;color:#334155;margin-bottom:6px;max-height:80px;overflow:hidden;"></div>
         <div style="display:flex;gap:4px;">
-          <button data-act="add" data-content="${escapeHtml(s.content)}" style="padding:3px 8px;font-size:11px;background:#7c3aed;color:white;border:0;border-radius:4px;cursor:pointer;">Add to prompt</button>
+          <button data-act="add" style="padding:3px 8px;font-size:11px;background:#7c3aed;color:white;border:0;border-radius:4px;cursor:pointer;">Add to prompt</button>
           <button data-act="open" style="padding:3px 8px;font-size:11px;background:white;color:#1e293b;border:1px solid #e2e8f0;border-radius:4px;cursor:pointer;">Open</button>
           <button data-act="ignore" style="padding:3px 8px;font-size:11px;background:none;color:#94a3b8;border:0;cursor:pointer;margin-left:auto;">Dismiss</button>
         </div>
       </div>`;
+      const row = item.firstElementChild;
+      row.dataset.suggestionId = s.id;
+      const score = document.createElement("span");
+      score.style.color = confColor;
+      score.style.fontWeight = "600";
+      score.textContent = (s.confidence * 100).toFixed(0) + "%";
+      row.children[0].append(kindIcon + " " + s.kind + " · ", score, s.namespace ? " · " + s.namespace : "");
+      row.children[1].textContent = s.content.slice(0, 200) + (s.content.length > 200 ? "…" : "");
+      row.querySelector('[data-act="add"]').dataset.content = s.content;
+      result.append(item);
     }
-    return html;
+    return result;
   }
 
   function bindCardActions(card, target) {
@@ -256,8 +287,8 @@
             node.remove();
           } else if (act === "open") {
             const cfg = await getHostedConfig();
-            const base = cfg?.baseUrl || DEFAULT_HOSTED_BASE;
-            window.open(`${base}/dashboard?memory=${sid}`, "_blank");
+            const base = hostedBase(cfg?.baseUrl);
+            window.open(`${base}/dashboard?memory=${encodeURIComponent(sid)}`, "_blank", "noopener,noreferrer");
             await logOutcome("opened", sid);
             node.remove();
           } else if (act === "ignore") {
@@ -337,8 +368,4 @@
     card.style.left = `${left}px`;
   }
 
-  function escapeHtml(s) {
-    if (s == null) return "";
-    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  }
 })();

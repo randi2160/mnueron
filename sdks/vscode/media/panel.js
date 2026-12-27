@@ -6,6 +6,39 @@
   const log = $('log'), q = $('q'), send = $('send'), modeSel = $('mode'), modeOpt = $('mode2'), start = $('start'), drawer = $('drawer');
   const post = (type, extra) => vscode.postMessage(Object.assign({ type }, extra));
   const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+  // Rebuild only the elements emitted by renderAnswer. Never adopt nodes or
+  // arbitrary attributes from a message into the live webview.
+  const answerTags = new Set('p br hr strong em del code pre blockquote h1 h2 h3 h4 h5 h6 ol ul li table thead tbody tr th td a div span button img'.split(' '));
+  function renderRichAnswer(target, html) {
+    const parsed = new DOMParser().parseFromString(String(html ?? ''), 'text/html');
+    function copy(node, depth) {
+      if (node.nodeType === 3 || depth > 64) return document.createTextNode(node.textContent);
+      const tag = node.localName;
+      if (!answerTags.has(tag)) return document.createTextNode('');
+      const out = document.createElement(tag);
+      for (const cls of node.classList) {
+        if (['code', 'bar', 'art', 'pv', 'task', 'tbl'].includes(cls)) out.classList.add(cls);
+      }
+      if (tag === 'a' && /^https?:\/\//i.test(node.getAttribute('href') || '')) {
+        out.href = node.getAttribute('href');
+        out.rel = 'noopener noreferrer';
+      }
+      if (tag === 'img' && /^data:image\/svg\+xml;base64,[a-z0-9+/]+=*$/i.test(node.getAttribute('src') || '')) {
+        out.src = node.getAttribute('src');
+        out.alt = 'SVG image';
+      }
+      if (tag === 'button' && ['apply','insert','copy','toggle'].includes(node.dataset.act)) {
+        out.dataset.act = node.dataset.act;
+        out.title = node.title;
+      }
+      if (tag === 'pre' && node.style.display === 'none') out.style.display = 'none';
+      if (tag === 'ol') out.start = node.start;
+      for (const child of node.childNodes) out.append(copy(child, depth + 1));
+      return out;
+    }
+    target.replaceChildren(...Array.from(parsed.body.childNodes, n => copy(n, 0)));
+  }
+
   let busy = false, pending = [], waiting = null, live = null, steps = null, transcript = [];
   $('saveChat').onclick = () => post('saveRunbook', { text: transcript.map((m) => m.role + ':\n' + m.text).join('\n\n') });
 
@@ -117,7 +150,7 @@
     },
     assistant(m) {
       clearLive();
-      const d = el('div', 'a'); d.innerHTML = m.html; // escaped and built by the extension
+      const d = el('div', 'a'); renderRichAnswer(d, m.html);
       if (m.text) {
         transcript.push({ role: 'Assistant', text: m.text }); $('saveChat').hidden = false;
         const b = el('button', 'copyall', 'Copy answer'); b.onclick = () => { post('copy', { code: m.text }); b.textContent = 'Copied'; setTimeout(() => { b.textContent = 'Copy answer'; }, 1200); }; d.appendChild(b);
@@ -139,7 +172,7 @@
     activity(m) { if (!steps) steps = add(el('div', 'steps')); const stick = nearEnd(); steps.appendChild(el('div', '', m.text)); if (waiting) log.appendChild(waiting); if (stick) log.scrollTop = log.scrollHeight; },
     progress(m) { if (waiting) waiting.textContent = m.text; },
     live(m) { if (live && live.dataset.html) return; if (!live) { clearLive(); live = add(el('div', 'a')); live.style.whiteSpace = 'pre-wrap'; } const stick = nearEnd(); live.textContent += m.text; if (stick) log.scrollTop = log.scrollHeight; },
-    liveHtml(m) { if (!live) return; const stick = nearEnd(); live.dataset.html = '1'; live.style.whiteSpace = ''; live.innerHTML = m.html; if (stick) log.scrollTop = log.scrollHeight; },
+    liveHtml(m) { if (!live) return; const stick = nearEnd(); live.dataset.html = '1'; live.style.whiteSpace = ''; renderRichAnswer(live, m.html); if (stick) log.scrollTop = log.scrollHeight; },
     image(m) {
       const d = el('div', 'a'), box = el('div', 'code art'), bar = el('div', 'bar'), b = el('button', '', 'Save…'), im = el('img', 'pv');
       b.dataset.act = 'saveImage'; b.dataset.id = m.id; im.alt = m.alt; im.src = m.src;

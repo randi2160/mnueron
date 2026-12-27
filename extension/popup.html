@@ -240,6 +240,34 @@
   mnueron · memory for every AI
 </footer>
 
+<template id="recall-footer-template">
+    <div style="display:flex; gap:6px;">
+      <button id="recall-copy" style="flex:1; padding:7px 12px; font-size:12px;"></button>
+      <button id="recall-clear" class="secondary" style="width:auto; padding:7px 12px; font-size:12px; margin-top:0;">
+        Clear
+      </button>
+    </div>
+    <p style="margin:6px 0 0; font-size:11px; color:#6c7488;">
+      Generates a markdown block you can paste into Cowork / ChatGPT / anywhere.
+    </p>
+  </template>
+
+<template id="recall-result-template">
+    <div style="display:flex; gap:8px; align-items:flex-start;">
+      <input type="checkbox" class="select-cb"
+        style="margin-top:2px; accent-color:#5b2cff;" />
+      <div style="min-width:0; flex:1;">
+        <div style="font-size:12px; font-weight:600; color:#d6dae3; margin-bottom:2px;" data-field="title"></div>
+        <div style="font-size:11px; color:#6c7488; margin-bottom:6px;" data-field="meta"></div>
+        <div style="font-size:12px; color:#8a92a6; line-height:1.4; margin-bottom:8px;" data-field="content"></div>
+        <div style="display:flex; gap:6px;">
+          <button class="insert-btn" style="width:auto; padding:5px 10px; font-size:11px;">Insert</button>
+          <button class="open-btn" style="width:auto; padding:5px 10px; font-size:11px;">Open in dashboard</button>
+        </div>
+      </div>
+    </div>
+  </template>
+
 <script src="popup.js"></script>
 </body>
 </html>

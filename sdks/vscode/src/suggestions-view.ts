@@ -191,17 +191,22 @@ export class MnueronSuggestionsProvider implements vscode.WebviewViewProvider {
       if (msg.type === 'loading') {
         root.innerHTML = '<div class="loading">Searching mnueron…</div>';
       } else if (msg.type === 'error') {
-        root.innerHTML = '<div class="empty" style="color: var(--vscode-errorForeground);">⚠ ' + msg.message + '</div>';
+        const error = field('empty', '⚠ ' + msg.message);
+        error.style.color = 'var(--vscode-errorForeground)';
+        root.replaceChildren(error);
       } else if (msg.type === 'suggestions') {
         lastOutcomeId = msg.result.outcome_id;
         const { intent, suggestions, runbookDetection, entities } = msg.result;
         if (!suggestions || suggestions.length === 0) {
-          root.innerHTML = '<div class="empty">No matches above 0.75 confidence for ' + intent.kind + '.</div>';
+          root.replaceChildren(field('empty', 'No matches above 0.75 confidence for ' + intent.kind + '.'));
           return;
         }
-        root.innerHTML = '<div class="meta">Intent: <b>' + intent.kind + '</b> · ' + (intent.confidence * 100).toFixed(0) + '%' +
-          (entities.project ? ' · project:' + entities.project : '') + '</div>' +
-          suggestions.map(renderCard).join('');
+        const meta = field('meta', 'Intent: ');
+        const kind = document.createElement('b');
+        kind.textContent = intent.kind;
+        meta.append(kind, ' · ' + (intent.confidence * 100).toFixed(0) + '%',
+          entities?.project ? ' · project:' + entities.project : '');
+        root.replaceChildren(meta, ...suggestions.map(renderCard));
         // Bind actions
         document.querySelectorAll('[data-act]').forEach(btn => {
           btn.addEventListener('click', () => {
@@ -217,16 +222,33 @@ export class MnueronSuggestionsProvider implements vscode.WebviewViewProvider {
 
     function renderCard(s) {
       const confClass = s.confidence >= 0.85 ? 'conf-high' : s.confidence >= 0.7 ? 'conf-medium' : 'conf-low';
-      return '<div class="card">' +
-        '<div class="meta">' + s.kind + ' · <span class="' + confClass + '">' + (s.confidence * 100).toFixed(0) + '%</span>' + (s.namespace ? ' · ' + s.namespace : '') + '</div>' +
-        '<div class="content">' + escapeHtml(s.content) + '</div>' +
-        '<div class="actions">' +
-          '<button class="primary" data-act="accept" data-id="' + s.id + '" data-content="' + escapeHtml(s.content) + '">Insert at cursor</button>' +
-          '<button data-act="open" data-id="' + s.id + '">Open</button>' +
-          '<button data-act="ignore" data-id="' + s.id + '">Dismiss</button>' +
-        '</div></div>';
+      const card = field('card');
+      const meta = field('meta', s.kind + ' · ');
+      const score = document.createElement('span');
+      score.className = confClass;
+      score.textContent = (s.confidence * 100).toFixed(0) + '%';
+      meta.append(score, s.namespace ? ' · ' + s.namespace : '');
+      const actions = field('actions');
+      for (const [act, label] of [['accept','Insert at cursor'], ['open','Open'], ['ignore','Dismiss']]) {
+        const button = document.createElement('button');
+        button.textContent = label;
+        button.dataset.act = act;
+        button.dataset.id = s.id;
+        if (act === 'accept') {
+          button.className = 'primary';
+          button.dataset.content = s.content;
+        }
+        actions.append(button);
+      }
+      card.append(meta, field('content', s.content), actions);
+      return card;
     }
-    function escapeHtml(s) { return s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+    function field(cls, value = '') {
+      const div = document.createElement('div');
+      div.className = cls;
+      div.textContent = value;
+      return div;
+    }
   </script>
 </body></html>`;
   }

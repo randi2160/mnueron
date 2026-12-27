@@ -121,7 +121,10 @@ async function setSiteLine() {
   } else if (site) {
     captureSection.style.display = 'block';
     unsupportedSection.style.display = 'none';
-    line.innerHTML = `On <span class="name">${site}</span>`;
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = site;
+    line.replaceChildren('On ', name);
     btn.disabled = false;
   } else {
     captureSection.style.display = 'none';
@@ -368,7 +371,7 @@ async function doRecall() {
     // backend's older — see recallUnified() in background.js.
     const res = await chrome.runtime.sendMessage({ type: 'mnueron:recall_unified', q, k: 5 });
     if (!res?.ok) {
-      resultsEl.innerHTML = `<div style="color:#ffa6b0; font-size:12px;">${res?.error || 'recall failed'}</div>`;
+      showRecallError(resultsEl, res?.error || 'recall failed');
       return;
     }
 
@@ -405,7 +408,7 @@ async function doRecall() {
     items.forEach((m, i) => resultsEl.appendChild(renderResult(m, i)));
     renderRecallFooter();
   } catch (e) {
-    resultsEl.innerHTML = `<div style="color:#ffa6b0; font-size:12px;">${e.message}</div>`;
+    showRecallError(resultsEl, e.message);
   } finally {
     $('recall-go').disabled = false;
     $('recall-go').textContent = 'Search';
@@ -428,19 +431,8 @@ function renderRecallFooter() {
     return;
   }
   footer.style.display = 'block';
-  footer.innerHTML = `
-    <div style="display:flex; gap:6px;">
-      <button id="recall-copy" style="flex:1; padding:7px 12px; font-size:12px;">
-        Copy ${n} as prompt
-      </button>
-      <button id="recall-clear" class="secondary" style="width:auto; padding:7px 12px; font-size:12px; margin-top:0;">
-        Clear
-      </button>
-    </div>
-    <p style="margin:6px 0 0; font-size:11px; color:#6c7488;">
-      Generates a markdown block you can paste into Cowork / ChatGPT / anywhere.
-    </p>
-  `;
+  footer.replaceChildren($('recall-footer-template').content.cloneNode(true));
+  footer.querySelector('#recall-copy').textContent = `Copy ${n} as prompt`;
   document.getElementById('recall-copy').addEventListener('click', copySelectedAsPrompt);
   document.getElementById('recall-clear').addEventListener('click', () => {
     recallSelected.clear();
@@ -499,23 +491,14 @@ function renderResult(m, i) {
   const content = (m.content || m.content_preview || '').replace(/\s+/g, ' ').slice(0, 200);
   const title = (m.metadata?.title || m.namespace || `memory ${i + 1}`).slice(0, 60);
   const meta = m.namespace ? `${m.namespace}` : '';
-  const checked = recallSelected.has(m.id) ? 'checked' : '';
 
-  card.innerHTML = `
-    <div style="display:flex; gap:8px; align-items:flex-start;">
-      <input type="checkbox" class="select-cb" data-id="${escapeHtml(m.id)}" ${checked}
-        style="margin-top:2px; accent-color:#5b2cff;" />
-      <div style="min-width:0; flex:1;">
-        <div style="font-size:12px; font-weight:600; color:#d6dae3; margin-bottom:2px;">${escapeHtml(title)}</div>
-        <div style="font-size:11px; color:#6c7488; margin-bottom:6px;">${escapeHtml(meta)}</div>
-        <div style="font-size:12px; color:#8a92a6; line-height:1.4; margin-bottom:8px;">${escapeHtml(content)}${content.length === 200 ? '…' : ''}</div>
-        <div style="display:flex; gap:6px;">
-          <button class="insert-btn" data-idx="${i}" style="width:auto; padding:5px 10px; font-size:11px;">Insert</button>
-          <button class="open-btn" data-idx="${i}" style="width:auto; padding:5px 10px; font-size:11px;">Open in dashboard</button>
-        </div>
-      </div>
-    </div>
-  `;
+  card.replaceChildren($('recall-result-template').content.cloneNode(true));
+  const cb = card.querySelector('.select-cb');
+  cb.checked = recallSelected.has(m.id);
+  cb.dataset.id = m.id;
+  card.querySelector('[data-field="title"]').textContent = title;
+  card.querySelector('[data-field="meta"]').textContent = meta;
+  card.querySelector('[data-field="content"]').textContent = content + (content.length === 200 ? '…' : '');
   card.querySelector('.open-btn').classList.add('secondary');
   card.querySelector('.insert-btn').addEventListener('click', () => insertMemory(m));
   card.querySelector('.open-btn').addEventListener('click', () => openMemoryInDashboard(m));
@@ -527,8 +510,11 @@ function renderResult(m, i) {
   return card;
 }
 
-function escapeHtml(s) {
-  return (s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function showRecallError(target, message) {
+  const error = document.createElement('div');
+  error.style.cssText = 'color:#ffa6b0; font-size:12px;';
+  error.textContent = message;
+  target.replaceChildren(error);
 }
 
 async function insertMemory(m) {

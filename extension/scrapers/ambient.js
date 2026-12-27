@@ -304,15 +304,22 @@
       const preview = (m.content || m.content_preview || '')
         .replace(/\s+/g, ' ')
         .slice(0, 260);
-      card.innerHTML = `
-        <div class="title">${esc(title)}</div>
-        <div class="meta">${esc(meta)}</div>
-        <div class="preview">${esc(preview)}</div>
-        <div class="actions">
-          <button class="btn" data-action="insert">Insert</button>
-          <button class="btn secondary" data-action="open">Open</button>
-        </div>
-      `;
+      for (const [cls, value] of [['title', title], ['meta', meta], ['preview', preview]]) {
+        const field = document.createElement('div');
+        field.className = cls;
+        field.textContent = value;
+        card.append(field);
+      }
+      const actions = document.createElement('div');
+      actions.className = 'actions';
+      for (const action of ['insert', 'open']) {
+        const button = document.createElement('button');
+        button.className = action === 'insert' ? 'btn' : 'btn secondary';
+        button.dataset.action = action;
+        button.textContent = action === 'insert' ? 'Insert' : 'Open';
+        actions.append(button);
+      }
+      card.append(actions);
       card.querySelector('[data-action="insert"]').addEventListener('click', () => insertResult(m));
       card.querySelector('[data-action="open"]').addEventListener('click', () => openResult(m));
       list.appendChild(card);
@@ -525,11 +532,6 @@
   }
 
   // ─── Utils ─────────────────────────────────────────────────────────────
-  function esc(s) {
-    return (s ?? '').replace(/[&<>"']/g, (c) => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-    }[c]));
-  }
 
   // ─── Boot ──────────────────────────────────────────────────────────────
   if (document.readyState === 'loading') {

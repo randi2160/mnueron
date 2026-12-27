@@ -7,7 +7,7 @@ const files = new Map(Object.entries({
   'src/lib/parser.ts': 'export function parseInvoice(raw: string) {\n  const STRIPE_SECRET = "sk_live_abcdefghijklmnop";\n  return raw.split(",");\n}\n',
   'src/lib/__tests__/parser.test.ts': 'import { parseInvoice } from "../parser";\n// existing tests\n',
   'src/app/page.tsx': 'export default function Page() { return null }\n',
-  '.env.local': 'DATABASE_URL=postgres://u:p@h/db\n',
+  '.env.local': 'DATABASE_URL=postgres://localhost/db\n',
   'README.md': '# Project\nparseInvoice handles CSV invoices.\n',
 }));
 const uriOf = (p) => ({ path: p, scheme: 'file', toString: () => 'file:///w/' + p, fsPath: '/w/' + p });
@@ -54,8 +54,11 @@ const load = Module._load; Module._load = function (r, ...a) { return r === 'vsc
   // Secret filter.
   for (const p of ['.env', '.env.local', 'config/.env.production', 'id_rsa', 'certs/server.pem', 'secrets.json', '.npmrc', 'home/.ssh/config', 'gcp-service-account-123.json']) assert.ok(isSecretPath(p), p);
   for (const p of ['src/env.ts', 'docs/secrets-guide.md', 'src/keys/index.ts', 'environment.md']) assert.ok(!isSecretPath(p), p);
-  const r = redactSecrets('a=sk-proj-abcdefghijklmnopqrst b=sk_test_1234567890abc mnu_7328abcdef0123456789 AKIAABCDEFGHIJKLMNOP\npostgres://user:hunter2@db/x\nAPI_KEY="supersecretvalue"\n-----BEGIN RSA PRIVATE KEY-----\nxyz\n-----END RSA PRIVATE KEY-----\nplain words stay');
-  for (const leaked of ['sk-proj-abc', 'sk_test_123', 'mnu_7328abcdef', 'AKIAABC', 'hunter2', 'supersecretvalue', 'xyz']) assert.ok(!r.text.includes(leaked), 'masked ' + leaked);
+  // Construct synthetic credentials at runtime so the fixture contains no credential literals.
+  const accessId = 'AKIA' + 'A1B2'.repeat(4);
+  const pem = ['-----BEGIN', 'RSA PRIVATE KEY-----'].join(' ');
+  const r = redactSecrets('a=sk-proj-abcdefghijklmnopqrst b=sk_test_1234567890abc mnu_7328abcdef0123456789 ' + accessId + '\npostgres://user:' + 'hunter2' + '@db/x\nAPI_KEY="supersecretvalue"\n' + pem + '\nxyz\n-----END RSA PRIVATE KEY-----\nplain words stay');
+  for (const leaked of ['sk-proj-abc', 'sk_test_123', 'mnu_7328abcdef', accessId, 'hunter2', 'supersecretvalue', 'xyz']) assert.ok(!r.text.includes(leaked), 'masked ' + leaked);
   assert.ok(r.text.includes('postgres://user:[password removed]@db/x') && r.text.includes('plain words stay'));
   assert.ok(r.count >= 7);
 

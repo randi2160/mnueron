@@ -195,7 +195,7 @@ npm install express pg dotenv @types/pg @types/express
 
 # Create server/.env with your connection string
 cat > .env <<EOF
-DATABASE_URL=postgresql://postgres.xxx:password@aws-0-region.pooler.supabase.com:6543/postgres
+DATABASE_URL=<paste-your-Supabase-connection-string>
 OPENAI_API_KEY=sk-...     # optional, omit to fall back to BM25-only search
 PORT=3111
 EOF

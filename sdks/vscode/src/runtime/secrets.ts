@@ -32,7 +32,7 @@ const SECRET_VALUE: [RegExp, string][] = [
   [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, "[slack token removed]"],
   [/\bAIza[0-9A-Za-z_-]{30,}/g, "[google key removed]"],
   [/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, "[jwt removed]"],
-  // postgres://user:password@host → keep user and host, drop the password
+  // Keep the database user and host while removing the password.
   [/\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+):[^\s@/]+@/gi, "$1:[password removed]@"],
   // KEY = "value" style assignments for names that look secret
   [/\b([A-Z0-9_]*(?:SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|APIKEY|PRIVATE_KEY|ACCESS_KEY)[A-Z0-9_]*)\s*[:=]\s*(["']?)[^\s"']{6,}\2/g, "$1=[removed]"],

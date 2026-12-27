@@ -42,7 +42,7 @@ npm install
 
 # 5. Run
 DATABASE_URL=postgres://localhost:5432/mnueron \
-ADMIN_DATABASE_URL=postgres://postgres:secret@localhost:5432/mnueron \
+ADMIN_DATABASE_URL="${ADMIN_DATABASE_URL:?Set the local admin connection string first}" \
 OPENAI_API_KEY=sk-... \
 npx tsx index.ts
 ```

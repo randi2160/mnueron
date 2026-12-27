@@ -91,7 +91,7 @@ In `server/index.ts`, the only thing you need is the `DATABASE_URL`. Create a `.
 
 ```bash
 # server/.env
-DATABASE_URL=postgresql://postgres.xxx:yourpass@aws-0-us-east-1.pooler.supabase.com:6543/postgres
+DATABASE_URL=<paste-the-connection-string-from-the-previous-step>
 OPENAI_API_KEY=sk-...                    # optional, omit to fall back to BM25 only
 PORT=3111
 ```

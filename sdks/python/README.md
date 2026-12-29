@@ -1,5 +1,8 @@
 # mnueron — Python SDK
 
+Requires Python 3.10 or newer. For a reproducible development install, run
+`uv sync --locked` in this directory.
+
 Wraps the hosted mnueron API at <https://www.mnueron.com>. Grab a bearer
 token from `Settings → API Tokens` after signing up.
 

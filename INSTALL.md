@@ -18,7 +18,7 @@ You can do A first, then add B and C later. Nothing locks you in.
 | --- | --- | --- |
 | Node.js | 20+ | `node --version` |
 | npm | 10+ | `npm --version` |
-| (For Path C, Python) Python | 3.9+ | `python --version` |
+| (For Path C, Python) Python | 3.10+ | `python --version` |
 | (For Path C, .NET) .NET SDK | 6.0+ | `dotnet --version` |
 | (For Path B) Supabase account or any Postgres 15+ with pgvector | — | Free tier at supabase.com |
 

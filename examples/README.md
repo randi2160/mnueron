@@ -22,7 +22,7 @@ See [`plugins/README.md`](./plugins/README.md) for the full developer guide.
 
 ## Prerequisites
 
-- Python 3.9+
+- Python 3.10+
 - A running MNUERON backend (local server pointing at Supabase free tier is fine — see `../server/SUPABASE_SETUP.md`)
 - API keys from the providers each example uses
 

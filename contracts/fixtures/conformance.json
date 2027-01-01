@@ -1,0 +1,2136 @@
+{
+ "about": "Every SDK runs these. A result is a subset: extra fields are fine, lists must match item for item. Made-up data only.",
+ "cases": [
+  {
+   "id": "health ok",
+   "call": "health",
+   "args": {},
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/health"
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "ok": true
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": true
+   }
+  },
+  {
+   "id": "health answers false when the server is down",
+   "call": "health",
+   "args": {},
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/health"
+     },
+     "response": {
+      "status": 500,
+      "body": {
+       "error": "down"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": false
+   }
+  },
+  {
+   "id": "save sends the defaults",
+   "call": "save",
+   "args": {
+    "content": "Likes short answers"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories",
+      "body": {
+       "content": "Likes short answers",
+       "namespace": "default",
+       "tags": [],
+       "source": "sdk"
+      }
+     },
+     "response": {
+      "status": 201,
+      "body": {
+       "id": "m1",
+       "namespace": "app",
+       "content": "Likes short answers",
+       "tags": [],
+       "source": "sdk",
+       "created_at": 1700000000000,
+       "updated_at": 1700000000000
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "id": "m1",
+     "content": "Likes short answers"
+    }
+   }
+  },
+  {
+   "id": "save puts the user id in metadata",
+   "call": "save",
+   "args": {
+    "content": "Likes short answers",
+    "namespace": "app",
+    "tags": [
+     "pref"
+    ],
+    "source_ref": "job-1",
+    "metadata": {
+     "plan": "pro"
+    },
+    "user_id": "u_1"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories",
+      "body": {
+       "content": "Likes short answers",
+       "namespace": "app",
+       "tags": [
+        "pref"
+       ],
+       "source": "sdk",
+       "source_ref": "job-1",
+       "metadata": {
+        "plan": "pro",
+        "end_user_id": "u_1"
+       }
+      }
+     },
+     "response": {
+      "status": 201,
+      "body": {
+       "id": "m1",
+       "namespace": "app",
+       "content": "Likes short answers",
+       "tags": [],
+       "source": "sdk",
+       "created_at": 1700000000000,
+       "updated_at": 1700000000000,
+       "metadata": {
+        "plan": "pro",
+        "end_user_id": "u_1"
+       }
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "metadata": {
+      "plan": "pro",
+      "end_user_id": "u_1"
+     }
+    }
+   }
+  },
+  {
+   "id": "save keeps non-English text",
+   "call": "save",
+   "args": {
+    "content": "Préfère les réponses courtes 簡潔 🙂"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories",
+      "body": {
+       "content": "Préfère les réponses courtes 簡潔 🙂",
+       "namespace": "default",
+       "tags": [],
+       "source": "sdk"
+      }
+     },
+     "response": {
+      "status": 201,
+      "body": {
+       "id": "m1",
+       "namespace": "app",
+       "content": "Préfère les réponses courtes 簡潔 🙂",
+       "tags": [],
+       "source": "sdk",
+       "created_at": 1700000000000,
+       "updated_at": 1700000000000
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "content": "Préfère les réponses courtes 簡潔 🙂"
+    }
+   }
+  },
+  {
+   "id": "save reports a duplicate",
+   "call": "save",
+   "args": {
+    "content": "x"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories"
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "id": "m1",
+       "namespace": "app",
+       "content": "Likes short answers",
+       "tags": [],
+       "source": "sdk",
+       "created_at": 1700000000000,
+       "updated_at": 1700000000000,
+       "deduped": true
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "deduped": true
+    }
+   }
+  },
+  {
+   "id": "search",
+   "call": "search",
+   "args": {
+    "query": "short & sweet?",
+    "namespace": "app",
+    "k": 3,
+    "created_after": 1700000000000
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories",
+      "query": {
+       "q": "short & sweet?",
+       "limit": "3",
+       "offset": "0",
+       "namespace": "app",
+       "created_after": "1700000000000"
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": [
+       {
+        "id": "m1",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000,
+        "score": 0.5
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "m1",
+      "score": 0.5
+     }
+    ]
+   }
+  },
+  {
+   "id": "search for one user uses the endpoint that applies the filter",
+   "call": "search",
+   "args": {
+    "query": "style",
+    "user_id": "u_1",
+    "k": 5
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories/search/bulk",
+      "body": {
+       "queries": [
+        "style"
+       ],
+       "k": 5,
+       "metadata_filter": {
+        "end_user_id": "u_1"
+       }
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "results": [
+        {
+         "query": "style",
+         "hits": [
+          {
+           "id": "a",
+           "namespace": "app",
+           "content": "Likes short answers",
+           "tags": [],
+           "source": "sdk",
+           "created_at": 1700000000000,
+           "updated_at": 1700000000000,
+           "metadata": {
+            "end_user_id": "u_1"
+           }
+          }
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "a"
+     }
+    ]
+   }
+  },
+  {
+   "id": "search never returns another user's memory",
+   "call": "search",
+   "args": {
+    "query": "style",
+    "user_id": "u_1",
+    "k": 5
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories/search/bulk"
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "results": [
+        {
+         "query": "style",
+         "hits": [
+          {
+           "id": "b",
+           "namespace": "app",
+           "content": "Likes short answers",
+           "tags": [],
+           "source": "sdk",
+           "created_at": 1700000000000,
+           "updated_at": 1700000000000,
+           "metadata": {
+            "end_user_id": "u_2"
+           }
+          },
+          {
+           "id": "a",
+           "namespace": "app",
+           "content": "Likes short answers",
+           "tags": [],
+           "source": "sdk",
+           "created_at": 1700000000000,
+           "updated_at": 1700000000000,
+           "metadata": {
+            "end_user_id": "u_1"
+           }
+          },
+          {
+           "id": "c",
+           "namespace": "app",
+           "content": "Likes short answers",
+           "tags": [],
+           "source": "sdk",
+           "created_at": 1700000000000,
+           "updated_at": 1700000000000
+          }
+         ]
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "a"
+     }
+    ]
+   }
+  },
+  {
+   "id": "list never returns another user's memory",
+   "call": "list",
+   "args": {
+    "metadata_filter": {
+     "end_user_id": "u_1"
+    },
+    "limit": 10
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories",
+      "query": {
+       "limit": "10",
+       "offset": "0",
+       "metadata_filter": "{\"end_user_id\":\"u_1\"}"
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": [
+       {
+        "id": "a",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000,
+        "metadata": {
+         "end_user_id": "u_1"
+        }
+       },
+       {
+        "id": "b",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000,
+        "metadata": {
+         "end_user_id": "u_2"
+        }
+       },
+       {
+        "id": "c",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "a"
+     }
+    ]
+   }
+  },
+  {
+   "id": "nested metadata is matched by containment",
+   "call": "list",
+   "args": {
+    "metadata_filter": {
+     "a": {
+      "b": 1
+     },
+     "t": [
+      "x"
+     ]
+    },
+    "limit": 10
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories"
+     },
+     "response": {
+      "status": 200,
+      "body": [
+       {
+        "id": "a",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000,
+        "metadata": {
+         "a": {
+          "b": 1,
+          "c": 2
+         },
+         "t": [
+          "y",
+          "x"
+         ]
+        }
+       },
+       {
+        "id": "b",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000,
+        "metadata": {
+         "a": {
+          "b": 2
+         },
+         "t": [
+          "x"
+         ]
+        }
+       },
+       {
+        "id": "c",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000,
+        "metadata": {
+         "a": {
+          "b": 1
+         },
+         "t": [
+          "y"
+         ]
+        }
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "a"
+     }
+    ]
+   }
+  },
+  {
+   "id": "list",
+   "call": "list",
+   "args": {
+    "namespace": "app",
+    "limit": 2,
+    "offset": 4
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories",
+      "query": {
+       "limit": "2",
+       "offset": "4",
+       "namespace": "app"
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": [
+       {
+        "id": "m1",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "m1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "list_all walks the pages",
+   "call": "list_all",
+   "args": {
+    "namespace": "app",
+    "page_size": 2
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories",
+      "query": {
+       "limit": "2",
+       "offset": "0",
+       "namespace": "app"
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": [
+       {
+        "id": "1",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000
+       },
+       {
+        "id": "2",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000
+       }
+      ]
+     }
+    },
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories",
+      "query": {
+       "limit": "2",
+       "offset": "2",
+       "namespace": "app"
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": [
+       {
+        "id": "3",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "1"
+     },
+     {
+      "id": "2"
+     },
+     {
+      "id": "3"
+     }
+    ]
+   }
+  },
+  {
+   "id": "list_all counts what the server sent, not what passed the filter",
+   "call": "list_all",
+   "args": {
+    "user_id": "u_1",
+    "page_size": 2
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories",
+      "query": {
+       "limit": "2",
+       "offset": "0",
+       "metadata_filter": "{\"end_user_id\":\"u_1\"}"
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": [
+       {
+        "id": "b",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000,
+        "metadata": {
+         "end_user_id": "u_2"
+        }
+       },
+       {
+        "id": "a",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000,
+        "metadata": {
+         "end_user_id": "u_1"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories",
+      "query": {
+       "limit": "2",
+       "offset": "2",
+       "metadata_filter": "{\"end_user_id\":\"u_1\"}"
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": []
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "a"
+     }
+    ]
+   }
+  },
+  {
+   "id": "get",
+   "call": "get",
+   "args": {
+    "id": "a b/c"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories/a%20b%2Fc"
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "id": "a b/c",
+       "namespace": "app",
+       "content": "Likes short answers",
+       "tags": [],
+       "source": "sdk",
+       "created_at": 1700000000000,
+       "updated_at": 1700000000000
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "id": "a b/c"
+    }
+   }
+  },
+  {
+   "id": "get answers null when there is nothing",
+   "call": "get",
+   "args": {
+    "id": "nope"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories/nope"
+     },
+     "response": {
+      "status": 404,
+      "body": {
+       "error": "not found"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": null
+   }
+  },
+  {
+   "id": "update can remove a metadata key",
+   "call": "update",
+   "args": {
+    "id": "m1",
+    "tags": [
+     "x"
+    ],
+    "metadata": {
+     "old": null
+    }
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "PATCH",
+      "path": "/api/memories/m1",
+      "body": {
+       "tags": [
+        "x"
+       ],
+       "metadata": {
+        "old": null
+       }
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "id": "m1",
+       "namespace": "app",
+       "content": "Likes short answers",
+       "tags": [
+        "x"
+       ],
+       "source": "sdk",
+       "created_at": 1700000000000,
+       "updated_at": 1700000000000
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "tags": [
+      "x"
+     ]
+    }
+   }
+  },
+  {
+   "id": "update of a protected memory",
+   "call": "update",
+   "args": {
+    "id": "m1",
+    "content": "x"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "PATCH",
+      "path": "/api/memories/m1"
+     },
+     "response": {
+      "status": 409,
+      "body": {
+       "error": "Protected memories are currently read-only."
+      }
+     }
+    }
+   ],
+   "expect": {
+    "error": {
+     "status": 409
+    }
+   }
+  },
+  {
+   "id": "delete",
+   "call": "delete",
+   "args": {
+    "id": "m1"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "DELETE",
+      "path": "/api/memories/m1"
+     },
+     "response": {
+      "status": 204
+     }
+    }
+   ],
+   "expect": {
+    "result": null
+   }
+  },
+  {
+   "id": "delete on a local server",
+   "call": "delete",
+   "args": {
+    "id": "m1"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "DELETE",
+      "path": "/api/memories/m1"
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "deleted": true
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": null
+   }
+  },
+  {
+   "id": "bulk_search",
+   "call": "bulk_search",
+   "args": {
+    "queries": [
+     "a",
+     "b"
+    ],
+    "namespace": "app",
+    "k": 2
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories/search/bulk",
+      "body": {
+       "queries": [
+        "a",
+        "b"
+       ],
+       "k": 2,
+       "namespace": "app"
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "results": [
+        {
+         "query": "a",
+         "hits": [
+          {
+           "id": "m1",
+           "namespace": "app",
+           "content": "Likes short answers",
+           "tags": [],
+           "source": "sdk",
+           "created_at": 1700000000000,
+           "updated_at": 1700000000000
+          }
+         ]
+        },
+        {
+         "query": "b",
+         "hits": []
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "query": "a",
+      "hits": [
+       {
+        "id": "m1"
+       }
+      ]
+     },
+     {
+      "query": "b",
+      "hits": []
+     }
+    ]
+   }
+  },
+  {
+   "id": "recall gives memories and runbooks",
+   "call": "recall",
+   "args": {
+    "query": "how do I ship?",
+    "namespace": "app",
+    "limit": 4
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/recall/unified",
+      "query": {
+       "q": "how do I ship?",
+       "limit": "4",
+       "namespace": "app"
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "query": "how do I ship?",
+       "memories": [
+        {
+         "id": "m1",
+         "namespace": "app",
+         "content": "Likes short answers",
+         "tags": [],
+         "source": "sdk",
+         "created_at": 1700000000000,
+         "updated_at": 1700000000000
+        }
+       ],
+       "procedurals": [
+        {
+         "id": "r1",
+         "title": "Ship it",
+         "summary": null,
+         "trigger_phrases": [
+          "ship"
+         ],
+         "steps": [
+          {
+           "description": "Run the tests",
+           "command": "npm test"
+          }
+         ],
+         "success_count": 1,
+         "failure_count": 0,
+         "match_kind": "trigger"
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "memories": [
+      {
+       "id": "m1"
+      }
+     ],
+     "procedurals": [
+      {
+       "id": "r1",
+       "match_kind": "trigger",
+       "steps": [
+        {
+         "description": "Run the tests"
+        }
+       ]
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "history",
+   "call": "history",
+   "args": {
+    "id": "m1"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories/m1/history"
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "memory_id": "m1",
+       "history": [
+        {
+         "at": 1700000000000,
+         "kind": "create",
+         "by_user": null,
+         "by_token": null
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "memory_id": "m1",
+     "history": [
+      {
+       "kind": "create",
+       "at": 1700000000000
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "batch_update",
+   "call": "batch_update",
+   "args": {
+    "updates": [
+     {
+      "id": "m1",
+      "tags": [
+       "x"
+      ]
+     },
+     {
+      "id": "zz",
+      "content": "y"
+     }
+    ]
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "PUT",
+      "path": "/api/memories/batch",
+      "body": {
+       "updates": [
+        {
+         "id": "m1",
+         "tags": [
+          "x"
+         ]
+        },
+        {
+         "id": "zz",
+         "content": "y"
+        }
+       ]
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "updated": 1,
+       "failed": [
+        {
+         "id": "zz",
+         "error": "not found"
+        }
+       ],
+       "results": [
+        {
+         "id": "m1",
+         "namespace": "app",
+         "content": "Likes short answers",
+         "tags": [
+          "x"
+         ],
+         "source": "sdk",
+         "created_at": 1700000000000,
+         "updated_at": 1700000000000
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "updated": 1,
+     "failed": [
+      {
+       "id": "zz",
+       "error": "not found"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "id": "batch_delete",
+   "call": "batch_delete",
+   "args": {
+    "ids": [
+     "m1",
+     "zz"
+    ]
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "DELETE",
+      "path": "/api/memories/batch",
+      "body": {
+       "ids": [
+        "m1",
+        "zz"
+       ]
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "deleted": 1,
+       "missing": [
+        "zz"
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "deleted": 1,
+     "missing": [
+      "zz"
+     ]
+    }
+   }
+  },
+  {
+   "id": "feedback",
+   "call": "feedback",
+   "args": {
+    "memory_id": "m1",
+    "feedback": "positive",
+    "comment": "spot on"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories/feedback",
+      "body": {
+       "memory_id": "m1",
+       "feedback": "positive",
+       "comment": "spot on"
+      }
+     },
+     "response": {
+      "status": 201,
+      "body": {
+       "id": "f1",
+       "memory_id": "m1",
+       "feedback": "positive",
+       "comment": "spot on",
+       "created_at": 1700000000000
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "id": "f1"
+    }
+   }
+  },
+  {
+   "id": "namespaces",
+   "call": "namespaces",
+   "args": {},
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/namespaces"
+     },
+     "response": {
+      "status": 200,
+      "body": [
+       {
+        "name": "app",
+        "count": 0,
+        "last_updated": 1700000000000,
+        "hidden": false
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "name": "app",
+      "count": 0
+     }
+    ]
+   }
+  },
+  {
+   "id": "list_runbooks",
+   "call": "list_runbooks",
+   "args": {
+    "trigger": "ship",
+    "limit": 5
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/procedural",
+      "query": {
+       "trigger": "ship",
+       "limit": "5",
+       "offset": "0"
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "procedurals": [
+        {
+         "id": "r1",
+         "title": "Ship it",
+         "summary": null,
+         "trigger_phrases": [
+          "ship"
+         ],
+         "steps": [
+          {
+           "description": "Run the tests",
+           "command": "npm test"
+          }
+         ],
+         "success_count": 1,
+         "failure_count": 0
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "r1",
+      "trigger_phrases": [
+       "ship"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": "create_runbook",
+   "call": "create_runbook",
+   "args": {
+    "title": "Ship it",
+    "trigger_phrases": [
+     "ship"
+    ],
+    "steps": [
+     {
+      "description": "Run the tests",
+      "command": "npm test"
+     }
+    ]
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/procedural",
+      "body": {
+       "title": "Ship it",
+       "trigger_phrases": [
+        "ship"
+       ],
+       "steps": [
+        {
+         "description": "Run the tests",
+         "command": "npm test"
+        }
+       ]
+      }
+     },
+     "response": {
+      "status": 201,
+      "body": {
+       "id": "r1",
+       "title": "Ship it",
+       "summary": null,
+       "trigger_phrases": [
+        "ship"
+       ],
+       "steps": [
+        {
+         "description": "Run the tests",
+         "command": "npm test"
+        }
+       ],
+       "success_count": 1,
+       "failure_count": 0
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "id": "r1"
+    }
+   }
+  },
+  {
+   "id": "get_runbook",
+   "call": "get_runbook",
+   "args": {
+    "id": "r1"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/procedural/r1"
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "id": "r1",
+       "title": "Ship it",
+       "summary": null,
+       "trigger_phrases": [
+        "ship"
+       ],
+       "steps": [
+        {
+         "description": "Run the tests",
+         "command": "npm test"
+        }
+       ],
+       "success_count": 1,
+       "failure_count": 0
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "title": "Ship it"
+    }
+   }
+  },
+  {
+   "id": "record_runbook_outcome",
+   "call": "record_runbook_outcome",
+   "args": {
+    "id": "r1",
+    "outcome": "success"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/procedural/r1",
+      "body": {
+       "outcome": "success"
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "id": "r1",
+       "title": "Ship it",
+       "summary": null,
+       "trigger_phrases": [
+        "ship"
+       ],
+       "steps": [
+        {
+         "description": "Run the tests",
+         "command": "npm test"
+        }
+       ],
+       "success_count": 2,
+       "failure_count": 0
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "success_count": 2
+    }
+   }
+  },
+  {
+   "id": "delete_runbook that isn't yours",
+   "call": "delete_runbook",
+   "args": {
+    "id": "r1"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "DELETE",
+      "path": "/api/procedural/r1"
+     },
+     "response": {
+      "status": 403,
+      "body": {
+       "error": "Only the person who wrote this runbook, or a workspace owner or admin, can change it."
+      }
+     }
+    }
+   ],
+   "expect": {
+    "error": {
+     "status": 403
+    }
+   }
+  },
+  {
+   "id": "capture_prompt",
+   "call": "capture_prompt",
+   "args": {
+    "prompt": "an owl at dusk",
+    "source_tool": "studio",
+    "output_url": "https://img.example/1.png",
+    "output_kind": "image",
+    "model": "flux",
+    "parameters": {
+     "seed": 7
+    },
+    "user_id": null
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/prompts/capture",
+      "body": {
+       "prompt": "an owl at dusk",
+       "source_tool": "studio",
+       "output_url": "https://img.example/1.png",
+       "output_kind": "image",
+       "model": "flux",
+       "parameters": {
+        "seed": 7
+       }
+      }
+     },
+     "response": {
+      "status": 201,
+      "body": {
+       "id": "p1",
+       "namespace": "prompts:studio",
+       "prompt": "an owl at dusk",
+       "source_tool": "studio",
+       "created_at": 1700000000000,
+       "updated_at": 1700000000000
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "id": "p1",
+     "namespace": "prompts:studio"
+    }
+   }
+  },
+  {
+   "id": "recall_prompts",
+   "call": "recall_prompts",
+   "args": {
+    "query": "owl",
+    "source_tool": "studio",
+    "limit": 3
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/prompts/recall",
+      "body": {
+       "query": "owl",
+       "source_tool": "studio",
+       "limit": 3
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "query": "owl",
+       "prompts": [
+        {
+         "id": "p1",
+         "prompt": "an owl at dusk",
+         "source_tool": "studio",
+         "output_url": "https://img.example/1.png",
+         "tags": [],
+         "created_at": 1700000000000,
+         "score": 0.4
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "p1",
+      "output_url": "https://img.example/1.png"
+     }
+    ]
+   }
+  },
+  {
+   "id": "create_webhook shows the secret once",
+   "call": "create_webhook",
+   "args": {
+    "url": "https://example.com/hook",
+    "events": [
+     "memory.saved"
+    ]
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/webhooks",
+      "body": {
+       "url": "https://example.com/hook",
+       "events": [
+        "memory.saved"
+       ]
+      }
+     },
+     "response": {
+      "status": 201,
+      "body": {
+       "id": "w1",
+       "url": "https://example.com/hook",
+       "events": [
+        "memory.saved"
+       ],
+       "description": null,
+       "enabled": true,
+       "consecutive_failures": 0,
+       "created_at": 1700000000000,
+       "updated_at": 1700000000000,
+       "secret": "test-secret"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "id": "w1",
+     "secret": "test-secret"
+    }
+   }
+  },
+  {
+   "id": "list_webhooks",
+   "call": "list_webhooks",
+   "args": {},
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/webhooks"
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "endpoints": [
+        {
+         "id": "w1",
+         "url": "https://example.com/hook",
+         "events": [
+          "memory.saved"
+         ],
+         "description": null,
+         "enabled": true,
+         "consecutive_failures": 0,
+         "created_at": 1700000000000,
+         "updated_at": 1700000000000
+        }
+       ]
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "w1",
+      "enabled": true
+     }
+    ]
+   }
+  },
+  {
+   "id": "get_webhook answers null when there is nothing",
+   "call": "get_webhook",
+   "args": {
+    "id": "w9"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/webhooks/w9"
+     },
+     "response": {
+      "status": 404,
+      "body": {
+       "error": "not found"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": null
+   }
+  },
+  {
+   "id": "update_webhook",
+   "call": "update_webhook",
+   "args": {
+    "id": "w1",
+    "enabled": false
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "PUT",
+      "path": "/api/webhooks/w1",
+      "body": {
+       "enabled": false
+      }
+     },
+     "response": {
+      "status": 200,
+      "body": {
+       "id": "w1",
+       "updated": true
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": null
+   }
+  },
+  {
+   "id": "delete_webhook",
+   "call": "delete_webhook",
+   "args": {
+    "id": "w1"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "DELETE",
+      "path": "/api/webhooks/w1"
+     },
+     "response": {
+      "status": 204
+     }
+    }
+   ],
+   "expect": {
+    "result": null
+   }
+  },
+  {
+   "id": "bad token",
+   "call": "list",
+   "args": {
+    "limit": 1
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories"
+     },
+     "response": {
+      "status": 401,
+      "body": {
+       "error": "session expired"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "error": {
+     "status": 401
+    }
+   }
+  },
+  {
+   "id": "full plan gives the code and the message",
+   "call": "save",
+   "args": {
+    "content": "x"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories"
+     },
+     "response": {
+      "status": 402,
+      "body": {
+       "error": "memory_quota_exceeded",
+       "message": "You've used your 500 free memories."
+      }
+     }
+    }
+   ],
+   "expect": {
+    "error": {
+     "status": 402,
+     "code": "memory_quota_exceeded",
+     "message_contains": "500 free memories"
+    }
+   }
+  },
+  {
+   "id": "an error that is not JSON",
+   "call": "save",
+   "args": {
+    "content": "x"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories"
+     },
+     "response": {
+      "status": 500,
+      "body": "<html>oops</html>"
+     }
+    }
+   ],
+   "expect": {
+    "error": {
+     "status": 500
+    }
+   }
+  },
+  {
+   "id": "read is retried after 503",
+   "call": "search",
+   "args": {
+    "query": "a",
+    "k": 1
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories"
+     },
+     "response": {
+      "status": 503,
+      "body": {
+       "error": "busy"
+      }
+     }
+    },
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/memories"
+     },
+     "response": {
+      "status": 200,
+      "body": [
+       {
+        "id": "m1",
+        "namespace": "app",
+        "content": "Likes short answers",
+        "tags": [],
+        "source": "sdk",
+        "created_at": 1700000000000,
+        "updated_at": 1700000000000
+       }
+      ]
+     }
+    }
+   ],
+   "expect": {
+    "result": [
+     {
+      "id": "m1"
+     }
+    ]
+   }
+  },
+  {
+   "id": "read is retried after a broken connection",
+   "call": "namespaces",
+   "args": {},
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/namespaces"
+     },
+     "network_error": true
+    },
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/namespaces"
+     },
+     "response": {
+      "status": 200,
+      "body": []
+     }
+    }
+   ],
+   "expect": {
+    "result": []
+   }
+  },
+  {
+   "id": "read gives up after the last retry",
+   "call": "namespaces",
+   "args": {},
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/namespaces"
+     },
+     "response": {
+      "status": 503,
+      "body": {
+       "error": "busy"
+      }
+     }
+    },
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/namespaces"
+     },
+     "response": {
+      "status": 503,
+      "body": {
+       "error": "busy"
+      }
+     }
+    },
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/namespaces"
+     },
+     "response": {
+      "status": 503,
+      "body": {
+       "error": "busy"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "error": {
+     "status": 503
+    }
+   }
+  },
+  {
+   "id": "write is NOT retried after 503",
+   "call": "save",
+   "args": {
+    "content": "x"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories"
+     },
+     "response": {
+      "status": 503,
+      "body": {
+       "error": "busy"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "error": {
+     "status": 503
+    }
+   }
+  },
+  {
+   "id": "write is retried after 429, which the server refuses before doing anything",
+   "call": "save",
+   "args": {
+    "content": "x"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories"
+     },
+     "response": {
+      "status": 429,
+      "body": {
+       "error": "rate_limit_exceeded",
+       "message": "Too many requests."
+      },
+      "headers": {
+       "Retry-After": "0"
+      }
+     }
+    },
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories"
+     },
+     "response": {
+      "status": 201,
+      "body": {
+       "id": "m1",
+       "namespace": "app",
+       "content": "Likes short answers",
+       "tags": [],
+       "source": "sdk",
+       "created_at": 1700000000000,
+       "updated_at": 1700000000000
+      }
+     }
+    }
+   ],
+   "expect": {
+    "result": {
+     "id": "m1"
+    }
+   }
+  },
+  {
+   "id": "a long Retry-After is handed to the caller instead of waiting",
+   "call": "save",
+   "args": {
+    "content": "x"
+   },
+   "exchanges": [
+    {
+     "request": {
+      "method": "POST",
+      "path": "/api/memories"
+     },
+     "response": {
+      "status": 429,
+      "body": {
+       "error": "rate_limit_exceeded",
+       "message": "Too many requests."
+      },
+      "headers": {
+       "Retry-After": "120"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "error": {
+     "status": 429,
+     "code": "rate_limit_exceeded",
+     "retry_after": 120
+    }
+   }
+  },
+  {
+   "id": "retries can be switched off",
+   "call": "namespaces",
+   "args": {},
+   "exchanges": [
+    {
+     "request": {
+      "method": "GET",
+      "path": "/api/namespaces"
+     },
+     "response": {
+      "status": 503,
+      "body": {
+       "error": "busy"
+      }
+     }
+    }
+   ],
+   "expect": {
+    "error": {
+     "status": 503
+    }
+   },
+   "options": {
+    "max_retries": 0
+   }
+  }
+ ],
+ "webhook_signatures": [
+  {
+   "name": "valid",
+   "secret": "test-secret",
+   "body": "{\"event\":\"memory.saved\",\"text\":\"é\"}",
+   "ok": true,
+   "signature": "sha256=d8c12a64d9902a8f71f918ee9650bac4d4f8188cf2ab727b9c89d6ec874a09d2"
+  },
+  {
+   "name": "changed body",
+   "secret": "test-secret",
+   "body": "{\"event\":\"memory.saved\",\"text\":\"e\"}",
+   "ok": false,
+   "signature": "sha256=d8c12a64d9902a8f71f918ee9650bac4d4f8188cf2ab727b9c89d6ec874a09d2"
+  },
+  {
+   "name": "no header",
+   "secret": "test-secret",
+   "body": "{}",
+   "signature": "",
+   "ok": false
+  }
+ ]
+}

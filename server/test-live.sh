@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts this server on an empty database and runs contracts/live.mjs on it.
-#   PGURL=postgres://user:password@127.0.0.1:5432/an_empty_test_database server/test-live.sh
+#   PGPASSWORD=... PGURL=postgres://user@127.0.0.1:5432/an_empty_test_database server/test-live.sh
 # The database must be empty and made for this: the schema is loaded into it.
 set -euo pipefail
 cd "$(dirname "$0")"

@@ -8,15 +8,20 @@
  *   5. delete a memory
  * Run: node scripts/smoke.mjs
  */
-import { loadConfig, makeProvider } from '../dist/config.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { makeProvider } from '../dist/config.js';
 
 const RED = '\x1b[31m', GRN = '\x1b[32m', DIM = '\x1b[2m', RST = '\x1b[0m';
 const ok = (m) => console.log(`  ${GRN}✓${RST} ${m}`);
 const fail = (m) => { console.log(`  ${RED}✗${RST} ${m}`); process.exitCode = 1; };
 
-const cfg = loadConfig();
+// Always a temporary local database, never the account or memories of whoever runs this.
+const dir = mkdtempSync(join(tmpdir(), 'mnueron-smoke-'));
+const cfg = { mode: 'local', dbPath: join(dir, 'test.db'), defaultNamespace: 'default' };
 console.log(`\nmnueron smoke test`);
-console.log(`${DIM}mode=${cfg.mode} ns=${cfg.defaultNamespace} ${cfg.mode === 'local' ? 'db=' + cfg.dbPath : 'api=' + cfg.apiUrl}${RST}\n`);
+console.log(`${DIM}mode=${cfg.mode} ns=${cfg.defaultNamespace} db=${cfg.dbPath}${RST}\n`);
 
 const provider = makeProvider(cfg);
 const ns = `__smoke_${Date.now()}`;
@@ -145,6 +150,7 @@ try {
   fail(`exception: ${e?.stack || e}`);
 } finally {
   await provider.close().catch(() => {});
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
 }
 
 if (process.exitCode) {

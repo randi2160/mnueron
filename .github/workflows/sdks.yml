@@ -94,4 +94,4 @@ jobs:
       - run: npm ci
         working-directory: server
       - run: server/test-live.sh
-        env: { PGURL: "postgres://postgres:test-only@127.0.0.1:5432/mnueron_test" }
+        env: { PGURL: "postgres://postgres@127.0.0.1:5432/mnueron_test", PGPASSWORD: test-only }

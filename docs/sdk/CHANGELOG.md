@@ -2,17 +2,22 @@
 
 ## Not released yet
 
+The local server and local memory changes are in `mnueron` 0.7.1 on npm (2027-01-01).
+
 ### Security
+- Java SDK: Jackson 2.18.13 instead of 2.18.2, which has 13 known problems.
 - **The local server (`mnueron dashboard`) no longer answers websites.** It had no login and
   answered every page open in your browser, so a website could read or add memories while it was
   running. It now answers its own page, browser extensions and programs. If another page of yours
   needs it, set `MNUERON_DASHBOARD_ORIGINS` (and `MNUERON_DASHBOARD_HOSTS` for another name),
-  separated by commas. Update as soon as this is released.
+  separated by commas.
 - **The extension keeps your token on this computer.** It was in the browser's synced storage, so it
   was copied to your other devices. After the update, other computers ask for it once. Scripts on
   chat pages can no longer see the token or change settings.
 
 ### Local memory
+- `npm test` uses a temporary local database. It used the account that the computer was connected to,
+  and left made-up memories there.
 - **`metadata_filter` works.** It always failed in local mode, with an error in the dashboard API and
   silently elsewhere: the Claude Code hook never found a project's latest session summaries.
 - Search by meaning now keeps to date and metadata filters. It only kept to the namespace.

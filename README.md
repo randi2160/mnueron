@@ -218,7 +218,7 @@ Auto-detects Claude vs OpenAI format. Each conversation becomes a searchable
 memory tagged `imported`.
 
 Passwords and keys are masked before anything is saved or sent, for every
-import: known key formats, passwords in addresses (`postgres://user:...@host`)
+import: known key formats, passwords in database and web addresses
 and values with a telling name (`Password=...`, `DB_PASSWORD=...`,
 `"apiKey": "..."`). You see `[REDACTED:password]` in their place. A password in
 an ordinary sentence can't be recognised, and memories saved before this version

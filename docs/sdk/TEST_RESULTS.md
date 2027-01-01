@@ -43,7 +43,7 @@ Extension in Chrome: the worker is up within 50 ms; a click on Save to a saved m
 | What | Why | How to run it |
 | --- | --- | --- |
 | The extension in Microsoft Edge | Edge couldn't be installed here | The "Browser extension" workflow on GitHub, or `node tests/extension/browser.mjs edge` on a PC with Edge |
-| `mvn verify` for Java | Maven Central wasn't reachable. Compiled and tested with the JDK and Jackson 2.14; the `pom.xml` names 2.18 | The "SDKs" workflow |
+| `mvn verify` for Java | Maven Central wasn't reachable. Compiled and tested with the JDK and Jackson 2.14; the `pom.xml` names 2.18.13 | The "SDKs" workflow |
 | `dotnet restore` from NuGet | Not reachable. The SDK needs no packages | The "SDKs" workflow |
 | Anything against the hosted service | No test workspace for this work | `contracts/live.mjs` with two test tokens |
 | The extension on the real claude.ai, chatgpt.com and gemini.google.com | Needs someone's account | By hand, before each store release |

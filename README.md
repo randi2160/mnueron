@@ -47,8 +47,8 @@ See [CHANGELOG.md](CHANGELOG.md) for the full history. Headlines:
 - **Webhook subscriptions** — HMAC-signed POSTs on memory events
 - **Fact extraction** — long assistant responses get distilled into searchable facts
 - **Backend secret redaction** — defense in depth on top of the client-side redactor
-- **Chrome extension v0.2.0** — Local/Hosted toggle, recall + inject, ambient context, build-prompt multi-select
-- **SDKs refreshed** — Python `0.3.1` + .NET `0.3` cover the new endpoints (date filters, PATCH, bulk search, webhook CRUD, HMAC verifier)
+- **Browser extension** — one codebase for Chrome and Microsoft Edge. See [docs/sdk/BROWSER_EXTENSION_ARCHITECTURE.md](docs/sdk/BROWSER_EXTENSION_ARCHITECTURE.md)
+- **SDKs** — Python, TypeScript and .NET (beta), Java and Go (experimental), all tested against one [API contract](openapi.yaml). Start with the [integration guide](docs/sdk/DEVELOPER_INTEGRATION_GUIDE.md)
 - **Claude Desktop import** — `mnueron import --claude-desktop` probes for and ingests Claude Desktop's export JSON
 
 Full API docs at [mnueron.com/docs/api/overview](https://mnueron.com/docs/api/overview).
@@ -63,9 +63,9 @@ Run `mnueron setup` and every single one of these is yours. No account, no credi
 | ✓ | **One-command setup wizard** | Auto-detects every installed AI dev tool and configures each. Restart, you're live. |
 | ✓ | **Hybrid local search** — BM25 keyword (SQLite FTS5) + semantic vector (Transformers.js + sqlite-vec) | Find memories by meaning, not just keywords. No OpenAI API key, no cloud calls, runs on CPU. |
 | ✓ | **Web dashboard** (`mnueron dashboard`) | Browse, search, delete, drag-drop import — all from `localhost:3122`. |
-| ✓ | **Chrome extension** for claude.ai and chatgpt.com | One-click **Capture chat** button. One-click **Backfill all history** — pulls your entire past claude.ai conversation list via their internal API in ~60 seconds. |
+| ✓ | **Browser extension** (Chrome, Edge) for claude.ai and chatgpt.com | One-click **Capture chat** button. One-click **Backfill all history** — pulls your entire past claude.ai conversation list via their internal API in ~60 seconds. |
 | ✓ | **Bulk importer** for Claude and ChatGPT export JSON files | Bring months of conversation history in one command. |
-| ✓ | **Python + C# SDKs** | Use mnueron from your own apps with three lines of code. Provider-agnostic (works with OpenAI, Anthropic, Mistral, anything). |
+| ✓ | **SDKs for Python, TypeScript, .NET, Java and Go** | Use mnueron from your own apps with three lines of code. Provider-agnostic (works with OpenAI, Anthropic, Mistral, anything). |
 | ✓ | **Plugin system** | Bring your own processors — PII redaction example included. |
 | ✓ | **Self-host the hosted backend** | The multi-tenant Postgres + pgvector + RLS code in `server/` is yours. Run it on your own VPC if you want all the features below without paying us. |
 
@@ -440,12 +440,13 @@ mnueron/
 │   └── SUPABASE_SETUP.md       15-minute step-by-step
 ├── sdks/
 │   ├── python/                 Python SDK (sync + async)
-│   │   ├── mnueron.py
-│   │   ├── pyproject.toml
-│   │   └── README.md
-│   └── csharp/                 .NET / C# SDK
-│       ├── MnueronClient.cs
-│       └── README.md
+│   ├── typescript/             TypeScript / JavaScript SDK
+│   ├── csharp/                 .NET / C# SDK
+│   ├── java/                   Java SDK (experimental)
+│   ├── go/                     Go SDK (experimental)
+│   └── vscode/                 VS Code extension
+├── openapi.yaml                API contract every SDK is tested against
+├── contracts/                  Shared SDK fixtures, generator and checks
 ├── INSTALL.md                  Full install guide (this is what most users read)
 ├── ARCHITECTURE.md             Multi-tenant design + threat model
 ├── LICENSE                     MIT

@@ -1,0 +1,16 @@
+{
+  "name": "@mnueron/contracts",
+  "private": true,
+  "type": "module",
+  "description": "Checks the API contract, the shared SDK fixtures and the generated SDK files",
+  "scripts": {
+    "generate": "node generate.mjs && node parity.mjs",
+    "check": "node check.mjs && node generate.mjs --check && node parity.mjs --check"
+  },
+  "devDependencies": {
+    "@apidevtools/swagger-parser": "^12.0.0",
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1",
+    "yaml": "^2.6.0"
+  }
+}

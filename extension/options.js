@@ -207,6 +207,17 @@ function toast(msg, kind = '') {
 }
 
 // ─── Migrate local → hosted ──────────────────────────────────────────────
+/** Save one memory. Waits when the server says to slow down (60 saves a minute). */
+async function upload(url, init, say) {
+  for (let again = 0; ; again++) {
+    const r = await fetch(url, init);
+    if (r.status !== 429 || again === 3) return r;
+    const seconds = Math.min(Number(r.headers.get('retry-after')) || 5, 65);
+    say(`The server takes 60 memories a minute. Going on in ${seconds} seconds…`);
+    await new Promise((done) => setTimeout(done, seconds * 1000));
+  }
+}
+
 async function migrate() {
   const local = $('local_url').value.trim() || 'http://localhost:3122';
   // Bare mnueron.com redirects, and the redirect drops the token.
@@ -262,7 +273,7 @@ async function migrate() {
     for (let i = 0; i < all.length; i++) {
       const m = all[i];
       try {
-        const r = await fetch(`${hosted.replace(/\/$/, '')}/api/memories`, {
+        const r = await upload(`${hosted.replace(/\/$/, '')}/api/memories`, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -276,7 +287,7 @@ async function migrate() {
             source_ref: m.source_ref,
             metadata: m.metadata ?? {},
           }),
-        });
+        }, (text) => { line.textContent = `${i}/${all.length} — ${text}`; });
         if (r.ok || r.status === 201) {
           pushed++;
         } else {
@@ -368,6 +379,17 @@ $('hosted_token')?.addEventListener('input', () => {
   _connRecheckTimer = setTimeout(() => {
     void refreshConnectionPill();
   }, 800);
+});
+
+// ─── Shortcuts page ──────────────────────────────────────────────────────
+// A page can't link to chrome:// addresses, but the extension can open one.
+// Edge takes the chrome:// spelling too.
+$('edit-shortcuts').addEventListener('click', () => chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }));
+chrome.commands.getAll().then((all) => {
+  for (const c of all) {
+    const el = document.querySelector(`[data-command="${c.name}"]`);
+    if (el) el.textContent = c.shortcut || 'not set';
+  }
 });
 
 // ─── About page: fill version + commit info from the manifest ────────────

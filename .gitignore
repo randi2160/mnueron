@@ -63,3 +63,6 @@ results-*.json
 sdks/vscode/results-*
 
 *.tgz
+
+contracts/node_modules/
+dist-extension/

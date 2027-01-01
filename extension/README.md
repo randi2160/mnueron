@@ -1,11 +1,12 @@
-# mnueron Chrome extension
+# mnueron browser extension
 
-Capture conversations from Claude, ChatGPT, and (eventually) Gemini into your
-local mnueron memory layer.
+Saves your Claude and ChatGPT conversations to your own mnueron memory. Google
+Chrome and Microsoft Edge use the same files; see
+[how it is built](../docs/sdk/BROWSER_EXTENSION_ARCHITECTURE.md).
 
 ## What it does
 
-- Detects when you're on `claude.ai`, `chatgpt.com`, or `gemini.google.com`
+- Detects when you're on `claude.ai` or `chatgpt.com`. On `gemini.google.com` you can search your memory, but not save
 - One-click "Capture chat" button in the toolbar popup
 - Sends the captured transcript to your local mnueron backend (or hosted, if configured)
 - Each capture becomes one memory in your namespace of choice — searchable from
@@ -24,7 +25,7 @@ local mnueron memory layer.
 
 This extension isn't published to the Chrome Web Store yet. To use it now:
 
-1. Open `chrome://extensions`
+1. Open `chrome://extensions`, or `edge://extensions` in Edge
 2. Toggle **Developer mode** on (top-right)
 3. Click **Load unpacked**
 4. Pick the `extension/` folder inside this repo
@@ -46,13 +47,24 @@ This extension isn't published to the Chrome Web Store yet. To use it now:
 By default captures land in `web-claude` or `web-chatgpt` namespaces. Change
 the prefix in **Settings**.
 
-## Auto-capture (experimental)
+## Auto-capture
 
-The Options page has an "Auto-capture" toggle. When enabled, the extension
-will save chats automatically without you clicking anything. Currently this
-is an *opt-in stub* — the wiring is in place but the content scripts don't
-yet emit auto-capture events. The next iteration adds idle-detection so
-chats save after you stop typing for N seconds.
+Off by default. Turn it on in Options and a chat is saved as it grows: two seconds
+after the page stops changing, only the new messages. Temporary chats are left
+alone.
+
+## Shortcuts
+
+Alt+Shift+M opens mnueron, Alt+Shift+S saves the chat. Change them under Options >
+Shortcuts.
+
+## Build and test
+
+```bash
+npm run build:all         # dist-extension/chrome and dist-extension/edge
+npm run package:edge      # a zip for the store; package:chrome for the other
+npm run test:extensions   # needs "npm run build" first; uses the Chrome and Edge it finds
+```
 
 ## Hosted backend
 
@@ -91,6 +103,7 @@ own implementation pass. Coming in a future version.
 extension/
 ├── manifest.json         MV3 manifest, host permissions, content script registration
 ├── background.js         service worker (HTTP to mnueron, message routing)
+├── lib/platform.js       where settings are kept, and what web pages may ask for
 ├── popup.html / popup.js toolbar UI
 ├── options.html / options.js settings page
 └── scrapers/
@@ -103,9 +116,9 @@ extension/
 
 - Captured chats never leave your machine unless **Use hosted backend** is
   checked. Local mode talks to `localhost` only.
-- The extension stores its settings in `chrome.storage.sync`. The hosted
-  token if you set one is in sync storage too — it follows your Chrome
-  profile across signed-in devices.
+- Your token is kept on this computer only. Other settings are in the browser's
+  sync storage, so they follow your browser profile. Versions before 0.3.0 synced
+  the token too; 0.3.0 moves it, and other computers then ask for it once.
 
 ## License
 

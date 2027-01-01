@@ -92,19 +92,22 @@ function buildFilterFragment(f: MemoryFilters, alias = 'm'): { sql: string; para
   if (f.updated_after  != null) { parts.push(`${a}updated_at >= ?`); params.push(f.updated_after); }
   if (f.updated_before != null) { parts.push(`${a}updated_at <= ?`); params.push(f.updated_before); }
 
-  // metadata_filter: SQLite has no native @> operator, but we can match
-  // every top-level k=v pair via json_extract. We only support strings,
-  // numbers, and booleans on the RHS — nested objects are not supported
-  // in this minimal port. Matches what most callers actually use.
+  // Same rule as Postgres @> on the hosted service; see jsonContains below.
   if (f.metadata_filter && typeof f.metadata_filter === 'object') {
-    for (const [k, v] of Object.entries(f.metadata_filter)) {
-      if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {
-        parts.push(`json_extract(${a}metadata, '$.' || ?) = ?`);
-        params.push(k, v);
-      }
-    }
+    parts.push(`json_contains(${a}meta_json, ?) = 1`);
+    params.push(JSON.stringify(f.metadata_filter));
   }
   return { sql: parts.join(' AND '), params };
+}
+
+/** Everything in `want` is in `have`, as in Postgres `have @> want`. */
+function jsonContains(have: unknown, want: unknown): boolean {
+  if (Array.isArray(want)) return Array.isArray(have) && want.every((w) => have.some((h) => jsonContains(h, w)));
+  if (want && typeof want === 'object') {
+    return !!have && typeof have === 'object' && !Array.isArray(have) &&
+      Object.entries(want).every(([k, v]) => Object.hasOwn(have, k) && jsonContains((have as Record<string, unknown>)[k], v));
+  }
+  return have === want;
 }
 
 /** Clamp a caller-supplied LIMIT to a sensible max — prevents accidental
@@ -228,6 +231,9 @@ export class LocalProvider implements Provider {
   constructor(dbPath: string) {
     mkdirSync(dirname(dbPath), { recursive: true });
     this.db = new Database(dbPath);
+    this.db.function('json_contains', { deterministic: true }, (have, want) => {
+      try { return jsonContains(JSON.parse(String(have ?? '{}')), JSON.parse(String(want))) ? 1 : 0; } catch { return 0; }
+    });
     this.db.pragma('journal_mode = WAL');
     this.db.pragma('foreign_keys = ON');
 
@@ -1001,13 +1007,13 @@ export class LocalProvider implements Provider {
 
           let candidates = rows.map(r => r.id);
 
-          // Namespace filter (after the KNN — sqlite-vec doesn't let us
-          // attach this inside the vec0 query).
-          if (input.namespace && candidates.length > 0) {
-            const placeholders = candidates.map(() => '?').join(',');
+          // All filters, after the KNN: sqlite-vec doesn't let us attach them
+          // inside the vec0 query.
+          if (candidates.length > 0) {
+            const filter = buildFilterFragment(input, 'm');
             const allowed = this.db.prepare(
-              `SELECT id FROM memories WHERE namespace = ? AND id IN (${placeholders})`,
-            ).all(input.namespace, ...candidates) as Array<{ id: string }>;
+              `SELECT m.id FROM memories m WHERE ${filter.sql} AND m.id IN (${candidates.map(() => '?').join(',')})`,
+            ).all(...filter.params, ...candidates) as Array<{ id: string }>;
             const allowedSet = new Set(allowed.map(a => a.id));
             candidates = candidates.filter(id => allowedSet.has(id));
           }

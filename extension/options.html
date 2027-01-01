@@ -8,7 +8,7 @@
     General     — API token + global behavior toggles (most common edits)
     Connection  — local vs hosted URLs + which to prefer
     Backfill    — namespace prefix + clear backfill cache + migrate
-    Shortcuts   — keyboard shortcut quick reference + Chrome's shortcuts page
+    Shortcuts   — keyboard shortcuts, and a button to the browser's page to edit them
     About       — version + links to docs / GitHub / help
 
   All input IDs match the legacy options.js wiring so no JS rewrite is
@@ -452,7 +452,7 @@
             </span>
             <span id="connection-text">Connected successfully</span>
           </div>
-          <p class="hint">Your token is stored securely and never shared.</p>
+          <p class="hint">Your token stays on this computer. It is only sent to the address set under Connection.</p>
         </div>
       </div>
 
@@ -572,25 +572,19 @@
     <!-- ─── Shortcuts ───────────────────────────────────────────── -->
     <section class="page" id="page-shortcuts">
       <h1>Shortcuts</h1>
-      <p class="page-sub">Keyboard shortcuts for the extension. Edit in Chrome's extensions settings.</p>
+      <p class="page-sub">Keyboard shortcuts for the extension. You can change them in your browser's extension settings.</p>
 
       <div class="card">
         <div class="kbd-row">
           <span>Open the mnueron popup</span>
-          <span class="kbd-keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">M</span></span>
+          <span class="kbd" data-command="_execute_action">…</span>
         </div>
         <div class="kbd-row">
-          <span>Capture this chat (on supported site)</span>
-          <span class="kbd-keys"><span class="kbd">Ctrl</span><span class="kbd">Shift</span><span class="kbd">S</span></span>
-        </div>
-        <div class="kbd-row">
-          <span>Focus recall search in popup</span>
-          <span class="kbd-keys"><span class="kbd">/</span></span>
+          <span>Save this chat (on Claude or ChatGPT)</span>
+          <span class="kbd" data-command="capture-chat">…</span>
         </div>
         <div class="btn-row" style="margin-top:18px">
-          <a class="btn btn-secondary" href="chrome://extensions/shortcuts" target="_blank" rel="noopener">
-            Edit shortcuts in Chrome
-          </a>
+          <button class="btn btn-secondary" id="edit-shortcuts" type="button">Edit shortcuts</button>
         </div>
       </div>
     </section>

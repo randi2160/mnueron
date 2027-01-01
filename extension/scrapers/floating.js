@@ -50,6 +50,8 @@
     // background to detect the site from this tab's URL. Skip that round
     // trip — manifest already restricts injection to known hosts, so we're
     // always on a chat surface here.
+    // Gemini chats can't be read yet, so there is nothing to save there.
+    if (location.hostname === 'gemini.google.com') return;
     injectButton();
     wireSettingsPoll();
   }

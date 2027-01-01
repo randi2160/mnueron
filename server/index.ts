@@ -157,6 +157,23 @@ async function embed(text: string): Promise<number[] | null> {
 const app = express();
 app.use(express.json({ limit: '4mb' }));
 
+// The hosted service has these routes under /api, and that is where the SDKs
+// look. /v1 is the older name here; both work.
+app.use((req, _res, next) => {
+  if (req.url.startsWith('/api/')) req.url = req.url.startsWith('/api/health') ? '/health' : `/v1/${req.url.slice('/api/'.length)}`;
+  next();
+});
+
+// Express 4 doesn't catch errors from async handlers: one bad id in a URL would
+// leave the caller waiting for ever. Hand them to the error handler at the end.
+for (const verb of ['get', 'post', 'patch', 'delete'] as const) {
+  const add = (app as any)[verb].bind(app);
+  (app as any)[verb] = (path: string, ...handlers: express.RequestHandler[]) =>
+    add(path, ...handlers.map((h): express.RequestHandler => (req, res, next) => {
+      Promise.resolve(h(req, res, next)).catch(next);
+    }));
+}
+
 app.get('/health', (_req, res) => res.json({ ok: true }));
 
 // ---------------------------------------------------------------------------
@@ -468,8 +485,11 @@ app.post('/v1/memories', authMiddleware, async (req, res) => {
 
 // POST /v1/memories/search — hybrid recall
 app.post('/v1/memories/search', authMiddleware, async (req, res) => {
-  const { query, namespace, k = 10, tags } = req.body ?? {};
+  const { query, namespace, tags } = req.body ?? {};
+  const k = clampInt(String(req.body?.k ?? ''), 10, 1, 100);
   if (typeof query !== 'string' || !query) { res.status(400).json({ error: 'query required' }); return; }
+  const f = readFilters(req.body ?? {});
+  if (typeof f === 'string') { res.status(400).json({ error: f }); return; }
   const q_emb = await embed(query);
 
   const rows = await withTenantScope(req.auth!, async (c) => {
@@ -481,8 +501,10 @@ app.post('/v1/memories/search', authMiddleware, async (req, res) => {
             SELECT m.id, ts_rank_cd(content_tsv, plainto_tsquery('english', $1)) AS s
               FROM memories m
               JOIN namespaces ns ON ns.id = m.namespace_id
-             WHERE ($2::text IS NULL OR ns.name = $2)
+             WHERE content_tsv @@ plainto_tsquery('english', $1)
+               AND ($2::text IS NULL OR ns.name = $2)
                AND ($3::text[] IS NULL OR m.tags && $3)
+               AND ${filterSql(6)}
              ORDER BY s DESC LIMIT 50
          ),
          vec AS (
@@ -492,6 +514,7 @@ app.post('/v1/memories/search', authMiddleware, async (req, res) => {
              WHERE m.embedding IS NOT NULL
                AND ($2::text IS NULL OR ns.name = $2)
                AND ($3::text[] IS NULL OR m.tags && $3)
+               AND ${filterSql(6)}
              ORDER BY m.embedding <=> $4::vector ASC LIMIT 50
          ),
          fused AS (
@@ -507,37 +530,31 @@ app.post('/v1/memories/search', authMiddleware, async (req, res) => {
            JOIN namespaces ns ON ns.id = m.namespace_id
           ORDER BY f.score DESC
           LIMIT $5`,
-        [query, namespace ?? null, tags ?? null, `[${q_emb.join(',')}]`, k],
+        [query, namespace ?? null, tags ?? null, `[${q_emb.join(',')}]`, k, ...f],
       );
       return r.rows;
     }
-    const r = await c.query(
-      `SELECT m.*, ns.name AS namespace_name,
-              ts_rank_cd(content_tsv, plainto_tsquery('english', $1)) AS score
-         FROM memories m
-         JOIN namespaces ns ON ns.id = m.namespace_id
-        WHERE content_tsv @@ plainto_tsquery('english', $1)
-          AND ($2::text IS NULL OR ns.name = $2)
-          AND ($3::text[] IS NULL OR m.tags && $3)
-        ORDER BY score DESC LIMIT $4`,
-      [query, namespace ?? null, tags ?? null, k],
-    );
-    return r.rows;
+    return keywordSearch(c, query, namespace ?? null, tags ?? null, k, 0, f);
   });
 
-  res.json(rows.map(r => ({
-    id: r.id,
-    namespace: r.namespace_name,
-    content: r.content,
-    tags: r.tags ?? [],
-    source: r.source,
-    source_ref: r.source_ref ?? undefined,
-    metadata: r.metadata ?? undefined,
-    media: r.media ?? [],
-    score: r.score,
-    created_at: +new Date(r.created_at),
-    updated_at: +new Date(r.updated_at),
-  })));
+  res.json(rows.map(serializeMemoryRow));
+});
+
+// POST /v1/memories/search/bulk — up to 25 keyword searches in one request
+app.post('/v1/memories/search/bulk', authMiddleware, async (req, res) => {
+  const queries = Array.isArray(req.body?.queries)
+    ? req.body.queries.filter((q: unknown): q is string => typeof q === 'string' && q.trim() !== '') : [];
+  if (queries.length === 0 || queries.length > 25) { res.status(400).json({ error: 'queries must hold 1 to 25 searches' }); return; }
+  const f = readFilters(req.body);
+  if (typeof f === 'string') { res.status(400).json({ error: f }); return; }
+  const k = clampInt(String(req.body.k ?? ''), 5, 1, 50);
+  const namespace = typeof req.body.namespace === 'string' ? req.body.namespace : null;
+  const results = await withTenantScope(req.auth!, async (c) => {
+    const out = [];
+    for (const query of queries) out.push({ query, hits: (await keywordSearch(c, query, namespace, null, k, 0, f)).map(serializeMemoryRow) });
+    return out;
+  });
+  res.json({ results });
 });
 
 // POST /v1/memories/bulk — used by the importer
@@ -610,21 +627,27 @@ app.get('/v1/namespaces', authMiddleware, async (req, res) => {
 });
 
 // GET /v1/memories — list (used by the dashboard's empty-query browse view).
-// Optional query params: namespace, limit (1–500, default 50), offset.
+// Optional query params: q (keyword search), namespace, limit (1–500, default
+// 50), offset, created_after/before, updated_after/before, metadata_filter.
 // Returns the newest memories first.
 app.get('/v1/memories', authMiddleware, async (req, res) => {
   const namespace = (typeof req.query.namespace === 'string' && req.query.namespace) || null;
   const limit = clampInt(req.query.limit, 50, 1, 500);
   const offset = clampInt(req.query.offset, 0, 0, 100_000);
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  const f = readFilters(req.query);
+  if (typeof f === 'string') { res.status(400).json({ error: f }); return; }
   const rows = await withTenantScope(req.auth!, async (c) => {
+    if (q) return keywordSearch(c, q, namespace, null, limit, offset, f);
     const r = await c.query(
       `SELECT m.*, ns.name AS namespace_name
          FROM memories m
          JOIN namespaces ns ON ns.id = m.namespace_id
         WHERE ($1::text IS NULL OR ns.name = $1)
+          AND ${filterSql(4)}
         ORDER BY m.updated_at DESC
         LIMIT $2 OFFSET $3`,
-      [namespace, limit, offset],
+      [namespace, limit, offset, ...f],
     );
     return r.rows;
   });
@@ -665,6 +688,49 @@ app.get('/v1/stats', authMiddleware, async (req, res) => {
     namespaces: Number(stats.namespaces ?? 0),
     latest: Number(stats.latest ?? 0),
   });
+});
+
+// PATCH /v1/memories/:id — change part of a memory. metadata is merged; a key
+// sent as null is removed.
+app.patch('/v1/memories/:id', authMiddleware, async (req, res) => {
+  const { content, tags, namespace, metadata } = req.body ?? {};
+  if (content == null && tags == null && namespace == null && metadata == null) { res.status(400).json({ error: 'no patchable fields supplied' }); return; }
+  if (content != null && (typeof content !== 'string' || !content)) { res.status(400).json({ error: 'content must be a string' }); return; }
+  const embedding = content != null ? await embed(content) : null;
+  const row = await withTenantScope(req.auth!, async (c) => {
+    let namespaceId = null;
+    if (typeof namespace === 'string' && namespace) {
+      const found = await c.query(`SELECT 1 FROM memories WHERE id = $1`, [req.params.id]);
+      if (found.rows.length === 0) return null;
+      namespaceId = (await c.query(
+        `INSERT INTO namespaces (org_id, name) VALUES ($1, $2)
+           ON CONFLICT (org_id, name) DO UPDATE SET name = EXCLUDED.name RETURNING id`,
+        [req.auth!.orgId, namespace])).rows[0].id;
+    }
+    const isObject = metadata && typeof metadata === 'object' && !Array.isArray(metadata);
+    const keep = isObject ? Object.fromEntries(Object.entries(metadata).filter(([, v]) => v !== null)) : {};
+    const drop = isObject ? Object.keys(metadata).filter((key) => metadata[key] === null) : [];
+    const r = await c.query(
+      `UPDATE memories SET
+          content      = COALESCE($2, content),
+          embedding    = CASE WHEN $2::text IS NULL THEN embedding ELSE $3::vector END,
+          tags         = COALESCE($4::text[], tags),
+          namespace_id = COALESCE($5::uuid, namespace_id),
+          metadata     = (metadata || $6::jsonb) - $7::text[],
+          updated_at   = NOW()
+        WHERE id = $1 RETURNING id`,
+      [req.params.id, content ?? null, embedding ? `[${embedding.join(',')}]` : null,
+        Array.isArray(tags) ? tags.map(String) : null, namespaceId, JSON.stringify(keep), drop]);
+    if (r.rows.length === 0) return null;
+    await c.query(
+      `INSERT INTO audit_log (org_id, user_id, actor_token, action, target_id) VALUES ($1, $2, $3, 'memory.update', $4)`,
+      [req.auth!.orgId, req.auth!.userId, req.auth!.tokenId, req.params.id]);
+    return (await c.query(
+      `SELECT m.*, ns.name AS namespace_name FROM memories m JOIN namespaces ns ON ns.id = m.namespace_id WHERE m.id = $1`,
+      [req.params.id])).rows[0];
+  });
+  if (!row) { res.status(404).json({ error: 'not found' }); return; }
+  res.json(serializeMemoryRow(row));
 });
 
 // DELETE /v1/memories/:id
@@ -756,7 +822,7 @@ app.get('/v1/docs', authMiddleware, async (req, res) => {
       ORDER BY (org_id IS NULL) DESC, category NULLS LAST, title`,
     [req.auth!.orgId, isAdmin, platformAdmin],
   );
-  res.json(rows.map(serializeDocRow));
+  res.json(rows.map((r) => serializeDocRow(r)));
 });
 
 // GET /v1/docs/:slug — fetch one doc body. Looks at the caller's org first,
@@ -873,6 +939,52 @@ function quoteIdent(name: string): string {
     throw new Error(`invalid identifier: ${name}`);
   }
   return `"${name}"`;
+}
+
+type Filters = [number | null, number | null, number | null, number | null, string | null];
+
+/**
+ * Read created_after/before, updated_after/before (epoch ms) and
+ * metadata_filter from a query string or a body. Gives back a sentence when
+ * metadata_filter is wrong: leaving out a filter would show too much.
+ */
+function readFilters(from: Record<string, unknown>): Filters | string {
+  const ms = (name: string) => {
+    const v = from[name];
+    const n = typeof v === 'number' ? v : typeof v === 'string' && v ? Number(v) : NaN;
+    return Number.isFinite(n) ? n / 1000 : null;
+  };
+  let filter = from.metadata_filter;
+  if (typeof filter === 'string' && filter) {
+    try { filter = JSON.parse(filter); } catch { return 'metadata_filter is not valid JSON'; }
+  }
+  if (filter != null && filter !== '' && (typeof filter !== 'object' || Array.isArray(filter))) return 'metadata_filter must be a JSON object';
+  return [ms('created_after'), ms('created_before'), ms('updated_after'), ms('updated_before'), filter ? JSON.stringify(filter) : null];
+}
+
+/** The WHERE part for readFilters(). Its values are $n to $n+4. */
+function filterSql(n: number): string {
+  return `($${n}::float8 IS NULL OR m.created_at >= to_timestamp($${n}))
+          AND ($${n + 1}::float8 IS NULL OR m.created_at <= to_timestamp($${n + 1}))
+          AND ($${n + 2}::float8 IS NULL OR m.updated_at >= to_timestamp($${n + 2}))
+          AND ($${n + 3}::float8 IS NULL OR m.updated_at <= to_timestamp($${n + 3}))
+          AND ($${n + 4}::jsonb IS NULL OR m.metadata @> $${n + 4}::jsonb)`;
+}
+
+async function keywordSearch(c: PoolClient, query: string, namespace: string | null, tags: string[] | null, limit: number, offset: number, f: Filters) {
+  const r = await c.query(
+    `SELECT m.*, ns.name AS namespace_name,
+            ts_rank_cd(content_tsv, plainto_tsquery('english', $1)) AS score
+       FROM memories m
+       JOIN namespaces ns ON ns.id = m.namespace_id
+      WHERE content_tsv @@ plainto_tsquery('english', $1)
+        AND ($2::text IS NULL OR ns.name = $2)
+        AND ($3::text[] IS NULL OR m.tags && $3)
+        AND ${filterSql(6)}
+      ORDER BY score DESC, m.created_at DESC LIMIT $4 OFFSET $5`,
+    [query, namespace, tags, limit, offset, ...f],
+  );
+  return r.rows;
 }
 
 /** Parse an unknown (string|string[]|undefined) query value into a clamped int. */
@@ -1023,14 +1135,14 @@ function encodeRfc3986(s: string): string {
 // concurrently --kill-others-on-fail); in prod it's a partial outage.
 // ---------------------------------------------------------------------------
 
-// Express 4: async handler rejections aren't auto-caught. Wrap them so any
-// error response gets logged + returns a clean 500 JSON to the client.
-app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  // eslint-disable-next-line no-console
-  console.error('[mnueron] unhandled error:', err?.message ?? err);
-  if (!res.headersSent) {
-    res.status(500).json({ error: err?.message ?? 'internal error' });
-  }
+// Gets what every route above throws, async ones included (see the top).
+app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
+  if (res.headersSent) { next(err); return; }
+  if (err?.code === '22P02') { res.status(404).json({ error: 'not found' }); return; } // an id that isn't an id
+  if (err?.status >= 400 && err?.status < 500) { res.status(err.status).json({ error: err.type ?? 'bad request' }); return; }
+  // The details can name tables and hosts: keep them in our own log.
+  console.error(`[mnueron] ${req.method} ${req.path}:`, err?.message ?? err);
+  res.status(500).json({ error: 'something went wrong' });
 });
 
 process.on('unhandledRejection', (reason) => {

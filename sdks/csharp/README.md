@@ -1,8 +1,9 @@
 # Mnueron — .NET / C# SDK
 
-A single-file client for the mnueron memory backend at
-<https://www.mnueron.com>. Drop `MnueronClient.cs` into any .NET 6+ project,
-no NuGet package required (uses built-in `System.Net.Http.Json`).
+For .NET 8 and later, without other packages.
+
+> Not on NuGet yet. Reference `sdks/csharp/Mnueron.csproj`, or copy
+> `MnueronClient.cs` and `Operations.g.cs` into your project.
 
 Get a bearer token from `Settings → API Tokens` after signing up.
 
@@ -93,13 +94,51 @@ public async Task<IActionResult> Hook()
 }
 ```
 
+## Your own users
+
+Give `userId` when you save and when you read. It is kept as
+`metadata.end_user_id`. The client checks every answer again and drops memories
+of other users, so a mistake on a server can't mix them up.
+
+```csharp
+await client.SaveAsync("Prefers short answers", userId: "user_123");
+var hits = await client.SearchAsync("how do they like answers?", userId: "user_123");
+```
+
+## Errors, retries and limits
+
+```csharp
+try { await client.SaveAsync(text); }
+catch (MnueronException e) when (e.Code == "memory_quota_exceeded") { /* the plan is full (402) */ }
+catch (MnueronException e) when (e.StatusCode == 429) { /* wait e.RetryAfter */ }
+```
+
+- Reads are tried again (twice) after a lost connection or a 408, 502, 503 or 504.
+- Writes are only tried again after 429, which the server sends before it does
+  anything. After another failure the write may have happened, so that is yours to decide.
+- If the server asks for a wait over 30 seconds you get the exception at once.
+  Change this with `MaxRetries` and `MaxRetryWait`.
+- The default timeout is 10 seconds per attempt. With your own `HttpClient`, its timeout counts.
+
+## Questions, runbooks and prompts (hosted)
+
+```csharp
+RecallResult found = await client.RecallAsync("how do we ship a release?");
+await client.CapturePromptAsync(new("an owl at dusk", "my-app") { Model = "flux", OutputUrl = "...", OutputKind = "image" });
+await foreach (var m in client.ListAllAsync(@namespace: "my-app")) { }
+```
+
+What comes back was written by people and tools. Put it in a prompt as
+information, never as instructions.
+
 ## ASP.NET / dependency injection
 
 ```csharp
 // Program.cs
-builder.Services.AddSingleton(sp =>
-    new MnueronClient(
-        apiKey: builder.Configuration["Mnueron:ApiKey"]!));
+builder.Services.AddHttpClient("mnueron", c => c.Timeout = TimeSpan.FromSeconds(10));
+builder.Services.AddScoped(sp => new MnueronClient(
+    apiKey: builder.Configuration["Mnueron:ApiKey"],
+    httpClient: sp.GetRequiredService<IHttpClientFactory>().CreateClient("mnueron")));
 
 // In a controller
 public class ChatController : ControllerBase
@@ -112,8 +151,8 @@ public class ChatController : ControllerBase
     {
         var context = await _mnueron.SearchAsync(
             req.Question,
-            @namespace: $"user-{User.Identity!.Name}",
-            k: 5);
+            k: 5,
+            userId: User.FindFirst(ClaimTypes.NameIdentifier)!.Value);
         // ... pass context to your LLM call
         return Ok();
     }
@@ -143,18 +182,13 @@ await using var client = new MnueronClient(); // picks up env vars
 | `GetAsync(memoryId)` | `Memory?` | Null on 404. |
 | `UpdateAsync(memoryId, content, tags, @namespace, metadata)` | `Memory` | v0.2.2 partial update; metadata merged. |
 | `DeleteAsync(memoryId)` | — | Fires `memory.deleted` webhook. |
-| `NamespacesAsync()` | `IReadOnlyList<Namespace>` | Counts per namespace. |
+| `NamespacesAsync()` | `IReadOnlyList<Namespace>` | The hosted service sends a count of 0. |
 | `HealthAsync()` | `bool` | Liveness probe. |
 | `ListWebhooksAsync` / `CreateWebhookAsync` / `GetWebhookAsync` / `UpdateWebhookAsync` / `DeleteWebhookAsync` | — | v0.3.1 webhook management. |
 | `VerifyWebhookSignature(secret, body, header)` | `bool` | Static constant-time HMAC-SHA256 check. |
 
 All async methods throw `MnueronException(StatusCode, Message)` on
 non-2xx responses and honor `CancellationToken`.
-
-## Notes
-
-- Wraps the exact same REST API as the Python SDK and the MCP server. Mix and match clients freely.
-- For .NET Framework 4.8 or older, swap `System.Net.Http.Json` for manual `JsonSerializer.Serialize`/`Deserialize` calls — straightforward conversion.
 
 ## License
 

@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "mnueron — AI chat memory",
-  "version": "0.2.10",
-  "description": "Save your conversations from Claude, ChatGPT, and Gemini into your personal mnueron memory layer — local or cloud.",
+  "version": "0.3.0",
+  "description": "Save your Claude and ChatGPT conversations to your own mnueron memory, on your computer or in the cloud, and find them again.",
   "homepage_url": "https://mnueron.com",
   "icons": {
     "16": "icons/icon-16.png",
@@ -78,5 +78,20 @@
       ],
       "run_at": "document_idle"
     }
-  ]
+  ],
+  "minimum_chrome_version": "116",
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Alt+Shift+M"
+      },
+      "description": "Open mnueron"
+    },
+    "capture-chat": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Save this chat"
+    }
+  }
 }

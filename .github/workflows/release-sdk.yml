@@ -1,0 +1,89 @@
+name: Release an SDK
+# Nothing here runs by itself. Start it by hand, and the "release" environment
+# then waits for an approval (GitHub > Settings > Environments > release >
+# Required reviewers; set that up before the first use). No registry password is
+# stored: PyPI, npm and NuGet each have to be told to trust this workflow first.
+# Steps and what to do when a release is bad: docs/runbooks/sdk-release.md
+on:
+  workflow_dispatch:
+    inputs:
+      sdk: { description: Which SDK, required: true, type: choice, options: [python, typescript, dotnet] }
+      version: { description: "Version, the same as in the package file", required: true, type: string }
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env: { SDK: "${{ inputs.sdk }}", VERSION: "${{ inputs.version }}" }
+    steps:
+      - name: Only from main
+        run: test "$GITHUB_REF" = refs/heads/main
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24 }
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with: { dotnet-version: 8.0.x }
+      - run: npm ci --ignore-scripts && npm run check
+        working-directory: contracts
+      - name: Test and build
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          case "$SDK" in
+            python)
+              grep -qx "version = \"$VERSION\"" sdks/python/pyproject.toml
+              pip install uv==0.8.15
+              cd sdks/python && uv sync --locked --no-install-project && .venv/bin/python -m unittest discover -s tests
+              uv build --out-dir ../../out . ;;
+            typescript)
+              test "$(node -p 'require("./sdks/typescript/package.json").version')" = "$VERSION"
+              cd sdks/typescript && npm ci --ignore-scripts && npm test && npm pack --pack-destination ../../out ;;
+            dotnet)
+              grep -q "<Version>$VERSION</Version>" sdks/csharp/Mnueron.csproj
+              dotnet run --project sdks/csharp/tests
+              dotnet pack sdks/csharp/Mnueron.csproj -o out ;;
+          esac
+      - name: Bill of materials and checksums
+        run: |
+          set -euo pipefail
+          (cd sdks/typescript && npm ci --ignore-scripts --silent && npm sbom --sbom-format cyclonedx) > sbom-typescript.json
+          cp sdks/python/uv.lock sbom-python-uv.lock
+          (cd out && sha256sum *) | tee SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: package, path: out/, if-no-files-found: error }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: materials
+          path: |
+            SHA256SUMS
+            sbom-*
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      id-token: write # proves to the registry that this workflow made the package
+    env: { SDK: "${{ inputs.sdk }}" }
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with: { name: package, path: dist }
+      - if: inputs.sdk == 'python'
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
+      - if: inputs.sdk == 'typescript'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with: { node-version: 24, registry-url: "https://registry.npmjs.org" }
+      - if: inputs.sdk == 'typescript'
+        run: npm publish dist/*.tgz --access public --provenance
+      - if: inputs.sdk == 'dotnet'
+        id: nuget
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1
+        with: { user: "${{ vars.NUGET_USER }}" }
+      - if: inputs.sdk == 'dotnet'
+        run: dotnet nuget push "dist/*.nupkg" --source https://api.nuget.org/v3/index.json --api-key "$KEY"
+        env: { KEY: "${{ steps.nuget.outputs.NUGET_API_KEY }}" }

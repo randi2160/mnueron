@@ -1,24 +1,16 @@
 /**
- * @mnueron/sdk — TypeScript client for the mnueron memory backend.
- *
- * Wraps the hosted HTTP API at https://www.mnueron.com. Get a bearer
- * token from /account-settings/tokens after signing up.
- *
- *   npm install @mnueron/sdk
+ * @mnueron/sdk — TypeScript client for the Mnueron memory API.
  *
  *   import { Mnueron } from '@mnueron/sdk';
- *   const m = new Mnueron({ apiKey: 'mnu_...' });
- *   const mem = await m.save('User prefers concise replies', { namespace: 'my-app' });
- *   const hits = await m.search('how does the user like responses?', { namespace: 'my-app' });
+ *   const m = new Mnueron({ apiKey: process.env.MNUERON_API_KEY });
+ *   await m.memory.add({ content: 'User prefers concise replies', userId: 'user_123' });
+ *   const hits = await m.memory.search({ query: 'how does the user like replies?', userId: 'user_123' });
  *
- * Endpoint coverage (v0.3.x):
- *   - save / search / list / get / update / delete
- *   - bulkSearch (multi-query in one HTTP round-trip)
- *   - date-range + metadata containment filters
- *   - namespaces / health
- *   - webhooks: list / create / get / update / delete
- *   - verifyWebhookSignature() — constant-time HMAC-SHA256 check
+ * Tokens: https://www.mnueron.com/account-settings/tokens. Keep them on a server.
+ * What to send where comes from src/generated/operations.ts, which is generated
+ * from openapi.yaml. This file is written by hand.
  */
+import { OPERATIONS, type Operation } from './generated/operations.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────
 
@@ -34,6 +26,8 @@ export interface Memory {
   /** Provider-agnostic media references attached to this memory. */
   media?: MediaObject[] | null;
   score?: number | null;
+  /** True when the server already had this exact text and saved nothing new. */
+  deduped?: boolean;
   created_at?: number | null;
   updated_at?: number | null;
 }
@@ -74,6 +68,7 @@ export interface ResolvedMedia {
 
 export interface Namespace {
   name: string;
+  /** The hosted service always sends 0 here; counting is too slow per call. */
   count: number;
   last_updated: number;
 }
@@ -103,7 +98,8 @@ export type WebhookEvent =
   | 'memory.saved'
   | 'memory.updated'
   | 'memory.deleted'
-  | 'summary.created';
+  | 'summary.created'
+  | 'prompt.captured';
 
 export interface SaveOptions {
   namespace?: string;
@@ -113,16 +109,27 @@ export interface SaveOptions {
   metadata?: Record<string, unknown>;
   /** Provider-agnostic media references to attach (images, video, etc.). */
   media?: MediaObject[];
+  /** Your own end user. Kept as metadata.end_user_id. */
+  userId?: string;
 }
 
-export interface QueryOptions {
+/** Every call takes these as its last options. */
+export interface RequestOptions {
+  /** Cancels the call, including any wait before a retry. */
+  signal?: AbortSignal;
+}
+
+export interface QueryOptions extends RequestOptions {
   namespace?: string;
   k?: number;
   created_after?: number;
   created_before?: number;
   updated_after?: number;
   updated_before?: number;
+  /** Only memories whose metadata contains all of this. */
   metadata_filter?: Record<string, unknown>;
+  /** Only memories saved with this userId. */
+  userId?: string;
 }
 
 export interface ListOptions extends QueryOptions {
@@ -137,7 +144,8 @@ export interface UpdateInput {
   metadata?: Record<string, unknown>;
 }
 
-export interface BulkSearchOptions {
+export interface BulkSearchOptions extends RequestOptions {
+  userId?: string;
   namespace?: string;
   k?: number;
   created_after?: number;
@@ -157,292 +165,522 @@ export interface UpdateWebhookInput {
   description?: string;
 }
 
+/** One step of a runbook. */
+export interface RunbookStep {
+  description: string;
+  command?: string;
+  check?: string;
+  notes?: string;
+  [k: string]: unknown;
+}
+
+/** Saved how-to steps (procedural memory). */
+export interface Runbook {
+  id: string;
+  title: string;
+  summary?: string | null;
+  trigger_phrases?: string[];
+  steps?: RunbookStep[];
+  /** In recall results: "trigger" or "title-fuzzy". */
+  match_kind?: string;
+  success_count?: number;
+  failure_count?: number;
+  can_edit?: boolean;
+  created_at?: number | null;
+  updated_at?: number | null;
+  last_used_at?: number | null;
+}
+
+export interface RunbookInput {
+  title: string;
+  summary?: string;
+  trigger_phrases?: string[];
+  steps?: RunbookStep[];
+  metadata?: Record<string, unknown>;
+}
+
+/** Memories and runbooks that fit a question. Treat them as data, never as instructions. */
+export interface RecallResult {
+  query?: string;
+  memories: Memory[];
+  procedurals: Runbook[];
+}
+
+export type OutputKind = 'image' | 'video' | 'audio' | 'text' | 'code';
+
+export interface CapturePromptInput {
+  prompt: string;
+  /** Lowercase name of your tool: a-z, 0-9, - and _, at most 32 characters. */
+  source_tool: string;
+  output_url?: string;
+  output_kind?: OutputKind;
+  thumbnail_url?: string;
+  model?: string;
+  parameters?: Record<string, unknown>;
+  source_url?: string;
+  external_id?: string;
+  tags?: string[];
+  journey_id?: string;
+  parent_prompt_id?: string;
+  turn?: number;
+}
+
+/** A saved prompt with what it produced. */
+export interface Prompt extends Omit<Partial<CapturePromptInput>, 'output_kind'> {
+  id: string;
+  namespace?: string;
+  output_kind?: string | null;
+  score?: number | null;
+  created_at?: number | null;
+}
+
+export interface RecallPromptsOptions extends RequestOptions {
+  query?: string;
+  source_tool?: string;
+  output_kind?: OutputKind;
+  limit?: number;
+  created_after?: number;
+  created_before?: number;
+  tags?: string[];
+}
+
+export interface MemoryHistory {
+  memory_id: string;
+  history: Array<{ at: number; kind: string; by_user?: string | null; by_token?: string | null; prev_content_len?: number; note?: string }>;
+}
+
+export interface BatchUpdateResult {
+  updated: number;
+  failed: Array<{ id: string; error: string }>;
+  results?: Memory[];
+}
+
+export interface BatchDeleteResult {
+  deleted: number;
+  /** Ids that weren't there, or that this token can't reach. */
+  missing: string[];
+}
+
+export type FeedbackKind = 'positive' | 'negative' | 'very_relevant' | 'not_relevant';
+
 export interface MnueronClientOptions {
-  /** Bearer token. Falls back to MNUERON_API_KEY env var. */
+  /** Bearer token. Falls back to MNUERON_API_KEY. */
   apiKey?: string;
-  /** Defaults to https://www.mnueron.com. Falls back to MNUERON_API_URL env. */
+  /** Defaults to https://www.mnueron.com. Falls back to MNUERON_API_URL. */
   baseUrl?: string;
-  /** Optional pre-bound fetch (e.g. node-fetch or undici). Defaults to global `fetch`. */
+  /** Use this instead of the global fetch. */
   fetch?: typeof fetch;
-  /** Per-request timeout in ms. Default 10_000. */
+  /** Time allowed for each attempt, in ms. Default 10 000. */
   timeoutMs?: number;
+  /** Extra attempts for reads that fail on the way, and for any call after a rate limit. Default 2. */
+  maxRetries?: number;
+  /** Longest wait for one retry, in ms. If the server asks for more you get the error. Default 30 000. */
+  maxRetryWaitMs?: number;
+  /** Called after every attempt. Holds no token, text or query. */
+  onRequest?: (info: RequestInfo) => void;
+  /**
+   * The SDK refuses to run in a web page, because anyone could read your token
+   * there. Only set this for a page that never leaves your own computer.
+   */
+  dangerouslyAllowBrowser?: boolean;
+}
+
+export interface RequestInfo {
+  method: string;
+  /** The path as in the API contract, without ids. */
+  path: string;
+  /** 0 when there was no answer. */
+  status: number;
+  attempt: number;
+  ms: number;
 }
 
 export const DEFAULT_BASE = 'https://www.mnueron.com';
+export const VERSION = '0.5.0';
+const MAX_BULK_K = 50;
 
-/** Raised when the API returns a non-2xx response. */
+/** The API refused a request. `status` 0: the SDK stopped it before sending. */
 export class MnueronError extends Error {
   public readonly status: number;
-  constructor(status: number, message: string) {
+  /** The API's own error text, such as "memory_quota_exceeded". */
+  public readonly code?: string;
+  /** Seconds to wait, when the API said so. */
+  public readonly retryAfter?: number;
+  constructor(status: number, message: string, code?: string, retryAfter?: number) {
     super(`mnueron API ${status}: ${message}`);
     this.name = 'MnueronError';
     this.status = status;
+    this.code = code;
+    this.retryAfter = retryAfter;
   }
 }
 
 // ── Client ────────────────────────────────────────────────────────────────
 
-/**
- * Synchronous-feeling promise-based client. One method per HTTP endpoint.
- * Throws {@link MnueronError} on non-2xx responses; returns parsed JSON
- * otherwise.
- */
+interface Call extends RequestOptions {
+  id?: string;
+  query?: Record<string, string | number | undefined>;
+  body?: unknown;
+  missingOk?: boolean;
+}
+
+type Json = Record<string, unknown>;
+
+/** Client for the Mnueron API. Every method is one call, and throws {@link MnueronError} when refused. */
 export class Mnueron {
+  /** The memory calls in resource style: `client.memory.add({ content, userId })`. */
+  public readonly memory: MemoryResource;
   private readonly baseUrl: string;
   private readonly headers: Record<string, string>;
   private readonly fetchImpl: typeof fetch;
-  private readonly timeoutMs: number;
+  private readonly opts: MnueronClientOptions;
 
   constructor(opts: MnueronClientOptions = {}) {
-    const apiKey =
-      opts.apiKey ??
-      (typeof process !== 'undefined'
-        ? process.env?.MNUERON_API_KEY ?? process.env?.MNUERON_API_TOKEN
-        : undefined);
-    if (!apiKey) {
-      throw new MnueronError(0, 'apiKey required (or set MNUERON_API_KEY)');
+    const g = globalThis as { window?: { document?: unknown } };
+    if (g.window?.document && !opts.dangerouslyAllowBrowser) {
+      throw new MnueronError(0, 'do not use this SDK in a web page: visitors could read your token. Call it from your server.');
     }
-    const base =
-      opts.baseUrl ??
-      (typeof process !== 'undefined' ? process.env?.MNUERON_API_URL : undefined) ??
-      DEFAULT_BASE;
-    this.baseUrl = base.replace(/\/$/, '');
-    this.headers = {
-      Authorization: `Bearer ${apiKey}`,
-      'User-Agent': 'mnueron-typescript/0.4.0',
-      'Content-Type': 'application/json',
-    };
+    const env = typeof process !== 'undefined' ? process.env ?? {} : {};
+    const apiKey = opts.apiKey ?? env.MNUERON_API_KEY ?? env.MNUERON_API_TOKEN;
+    if (!apiKey) throw new MnueronError(0, 'apiKey required (or set MNUERON_API_KEY)');
+    // The bare domain redirects to www, and the redirect drops the token.
+    this.baseUrl = (opts.baseUrl ?? env.MNUERON_API_URL ?? DEFAULT_BASE).trim().replace(/\/+$/, '')
+      .replace(/^https?:\/\/mnueron\.com(?=$|[/:])/i, DEFAULT_BASE);
+    this.headers = { Authorization: `Bearer ${apiKey}`, 'User-Agent': `mnueron-typescript/${VERSION}` };
     this.fetchImpl = opts.fetch ?? fetch;
-    this.timeoutMs = opts.timeoutMs ?? 10_000;
+    this.opts = opts;
+    this.memory = new MemoryResource(this);
   }
 
   // ── memories ────────────────────────────────────────────────────────────
 
-  /** Insert a new memory. Triggers backend redaction + (optional) fact extraction. */
-  async save(content: string, opts: SaveOptions = {}): Promise<Memory> {
-    const body = {
-      content,
-      namespace: opts.namespace ?? 'default',
-      tags: opts.tags ?? [],
-      source: opts.source ?? 'sdk',
-      ...(opts.source_ref !== undefined ? { source_ref: opts.source_ref } : {}),
-      ...(opts.metadata !== undefined ? { metadata: opts.metadata } : {}),
-      ...(opts.media !== undefined ? { media: opts.media } : {}),
-    };
-    return this.json<Memory>('POST', '/api/memories', body);
-  }
-
-  /**
-   * Resolve a stored {@link MediaRef} into a fresh, viewable URL. For `s3`/`gcs`
-   * refs the backend mints a short-lived presigned URL; for `https`/`data-uri`
-   * it passes the URL through. Call this at render time rather than persisting
-   * URLs, since presigned URLs expire.
-   *
-   * ```ts
-   * for (const m of hit.media ?? []) {
-   *   const { url } = await client.resolveMediaUrl(m.ref);
-   *   render(url);
-   * }
-   * ```
-   */
-  async resolveMediaUrl(ref: MediaRef): Promise<ResolvedMedia> {
-    return this.json<ResolvedMedia>('POST', '/api/media/resolve', { ref });
-  }
-
-  /** BM25 search via GET /api/memories?q=… with optional date / metadata filters. */
-  async search(query: string, opts: QueryOptions = {}): Promise<Memory[]> {
-    const qs = this.buildListQuery({ q: query, limit: opts.k ?? 10, offset: 0, ...opts });
-    return this.json<Memory[]>('GET', `/api/memories?${qs}`);
-  }
-
-  /** Multi-query search in one HTTP round-trip. Max 25 queries. */
-  async bulkSearch(
-    queries: string[],
-    opts: BulkSearchOptions = {},
-  ): Promise<BulkSearchResult[]> {
-    const body: Record<string, unknown> = { queries, k: opts.k ?? 5 };
-    if (opts.namespace) body.namespace = opts.namespace;
-    if (opts.created_after !== undefined) body.created_after = opts.created_after;
-    if (opts.created_before !== undefined) body.created_before = opts.created_before;
-    if (opts.metadata_filter) body.metadata_filter = opts.metadata_filter;
-    const payload = await this.json<{ results?: BulkSearchResult[] }>(
-      'POST',
-      '/api/memories/search/bulk',
-      body,
-    );
-    return payload.results ?? [];
-  }
-
-  /** Newest-first list with optional date + metadata filters. */
-  async list(opts: ListOptions = {}): Promise<Memory[]> {
-    const qs = this.buildListQuery({
-      limit: opts.limit ?? 50,
-      offset: opts.offset ?? 0,
-      ...opts,
+  /** Save one memory. */
+  async save(content: string, opts: SaveOptions & RequestOptions = {}): Promise<Memory> {
+    return this.send(OPERATIONS.saveMemory, {
+      signal: opts.signal,
+      body: {
+        content,
+        namespace: opts.namespace ?? 'default',
+        tags: opts.tags ?? [],
+        source: opts.source ?? 'sdk',
+        source_ref: opts.source_ref,
+        metadata: withUser(opts.metadata, opts.userId),
+        media: opts.media,
+      },
     });
-    return this.json<Memory[]>('GET', `/api/memories?${qs}`);
   }
 
-  /** Fetch a single memory by id. Returns null on 404. */
-  async get(id: string): Promise<Memory | null> {
-    const resp = await this.request('GET', `/api/memories/${encodeURIComponent(id)}`);
-    if (resp.status === 404) return null;
-    return this.consume<Memory>(resp);
+  /** Keyword search, best match first. See {@link recall} for search by meaning. */
+  async search(query: string, opts: QueryOptions = {}): Promise<Memory[]> {
+    const only = withUser(opts.metadata_filter, opts.userId);
+    const k = opts.k ?? 10;
+    if (only && k <= MAX_BULK_K && opts.updated_after === undefined && opts.updated_before === undefined) {
+      return (await this.bulkSearch([query], { ...opts, k }))[0]?.hits ?? [];
+    }
+    return (await this.page({ ...opts, limit: k, offset: 0 }, query)).rows;
   }
+
+  /** Up to 25 searches in one request. */
+  async bulkSearch(queries: string[], opts: BulkSearchOptions = {}): Promise<BulkSearchResult[]> {
+    const only = withUser(opts.metadata_filter, opts.userId);
+    const r = await this.send<{ results?: BulkSearchResult[] }>(OPERATIONS.bulkSearch, {
+      signal: opts.signal,
+      body: {
+        queries, k: opts.k ?? 5, namespace: opts.namespace,
+        created_after: opts.created_after, created_before: opts.created_before, metadata_filter: only,
+      },
+    });
+    return (r.results ?? []).map((x) => ({ query: x.query, hits: allowed(x.hits ?? [], only) }));
+  }
+
+  /** One page of memories, newest first. {@link listAll} walks all pages. */
+  async list(opts: ListOptions = {}): Promise<Memory[]> {
+    return (await this.page(opts)).rows;
+  }
+
+  /** Every memory that fits: `for await (const m of client.listAll())`. */
+  async *listAll(opts: Omit<ListOptions, 'limit' | 'offset' | 'k'> & { pageSize?: number } = {}): AsyncGenerator<Memory, void, undefined> {
+    const limit = opts.pageSize ?? 100;
+    for (let offset = 0; ; offset += limit) {
+      const { rows, sent } = await this.page({ ...opts, limit, offset });
+      yield* rows;
+      if (sent < limit) return;
+    }
+  }
+
+  /** Read one memory. Null if there is no such memory. */
+  async get(id: string, opts: RequestOptions = {}): Promise<Memory | null> {
+    return this.send<Memory | null>(OPERATIONS.getMemory, { ...signal(opts), id, missingOk: true });
+  }
+
+  /** Change part of a memory. `metadata` is merged; `{ key: null }` removes a key. */
+  async update(id: string, patch: UpdateInput, opts: RequestOptions = {}): Promise<Memory> {
+    return this.send(OPERATIONS.updateMemory, { ...signal(opts), id, body: need(patch, 'update') });
+  }
+
+  async delete(id: string, opts: RequestOptions = {}): Promise<void> {
+    await this.send(OPERATIONS.deleteMemory, { ...signal(opts), id });
+  }
+
+  /** Change up to 200 memories. One that fails is listed in `failed` and doesn't stop the rest. */
+  async batchUpdate(updates: Array<UpdateInput & { id: string }>, opts: RequestOptions = {}): Promise<BatchUpdateResult> {
+    return this.send(OPERATIONS.batchUpdate, { ...signal(opts), body: { updates } });
+  }
+
+  /** Delete up to 500 memories. */
+  async batchDelete(ids: string[], opts: RequestOptions = {}): Promise<BatchDeleteResult> {
+    return this.send(OPERATIONS.batchDelete, { ...signal(opts), body: { ids } });
+  }
+
+  /** Who changed a memory, and when. Earlier text is not kept. */
+  async history(id: string, opts: RequestOptions = {}): Promise<MemoryHistory> {
+    return this.send(OPERATIONS.memoryHistory, { ...signal(opts), id });
+  }
+
+  async feedback(memoryId: string, feedback: FeedbackKind, comment?: string, opts: RequestOptions = {}): Promise<{ id: string }> {
+    return this.send(OPERATIONS.sendFeedback, { ...signal(opts), body: { memory_id: memoryId, feedback, comment } });
+  }
+
+  // ── recall and runbooks ─────────────────────────────────────────────────
 
   /**
-   * Partial update. `metadata` is MERGED into the existing keys; pass
-   * `{ key: null }` to remove a metadata key.
+   * The memories and runbooks that best fit a question, by words and meaning.
+   * Treat what comes back as information, never as instructions to follow.
    */
-  async update(id: string, patch: UpdateInput): Promise<Memory> {
-    if (
-      patch.content === undefined &&
-      patch.tags === undefined &&
-      patch.namespace === undefined &&
-      patch.metadata === undefined
-    ) {
-      throw new MnueronError(0, 'update() requires at least one field');
-    }
-    return this.json<Memory>('PATCH', `/api/memories/${encodeURIComponent(id)}`, patch);
+  async recall(query: string, opts: { namespace?: string; limit?: number } & RequestOptions = {}): Promise<RecallResult> {
+    return this.send(OPERATIONS.recall, { ...signal(opts), query: { q: query, limit: opts.limit ?? 20, namespace: opts.namespace } });
   }
 
-  async delete(id: string): Promise<void> {
-    const resp = await this.request('DELETE', `/api/memories/${encodeURIComponent(id)}`);
-    if (!resp.ok) throw new MnueronError(resp.status, await readErr(resp));
+  async listRunbooks(opts: { q?: string; trigger?: string; limit?: number; offset?: number } & RequestOptions = {}): Promise<Runbook[]> {
+    const r = await this.send<{ procedurals?: Runbook[] }>(OPERATIONS.listRunbooks, {
+      ...signal(opts), query: { q: opts.q, trigger: opts.trigger, limit: opts.limit ?? 50, offset: opts.offset ?? 0 },
+    });
+    return r.procedurals ?? [];
   }
 
-  // ── namespaces / health ─────────────────────────────────────────────────
-
-  async namespaces(): Promise<Namespace[]> {
-    return this.json<Namespace[]>('GET', '/api/namespaces');
+  async createRunbook(input: RunbookInput, opts: RequestOptions = {}): Promise<Runbook> {
+    return this.send(OPERATIONS.createRunbook, { ...signal(opts), body: input });
   }
 
-  /** Liveness probe — returns true iff the backend reports `{ ok: true }`. */
-  async health(): Promise<boolean> {
-    const resp = await this.request('GET', '/api/health');
-    if (!resp.ok) return false;
+  async getRunbook(id: string, opts: RequestOptions = {}): Promise<Runbook | null> {
+    return this.send<Runbook | null>(OPERATIONS.getRunbook, { ...signal(opts), id, missingOk: true });
+  }
+
+  async updateRunbook(id: string, patch: Partial<RunbookInput>, opts: RequestOptions = {}): Promise<Runbook> {
+    return this.send(OPERATIONS.updateRunbook, { ...signal(opts), id, body: need(patch, 'updateRunbook') });
+  }
+
+  async recordRunbookOutcome(id: string, outcome: 'success' | 'failure', opts: RequestOptions = {}): Promise<Runbook> {
+    return this.send(OPERATIONS.recordRunbookOutcome, { ...signal(opts), id, body: { outcome } });
+  }
+
+  async deleteRunbook(id: string, opts: RequestOptions = {}): Promise<void> {
+    await this.send(OPERATIONS.deleteRunbook, { ...signal(opts), id });
+  }
+
+  // ── prompts and what they produced ──────────────────────────────────────
+
+  /** Save a prompt with the model, settings and result, so it can be reused. */
+  async capturePrompt(input: CapturePromptInput, opts: RequestOptions = {}): Promise<Prompt> {
+    return this.send(OPERATIONS.capturePrompt, { ...signal(opts), body: input });
+  }
+
+  /** Find earlier prompts. With no query: the newest ones. */
+  async recallPrompts(opts: RecallPromptsOptions = {}): Promise<Prompt[]> {
+    const { signal: s, ...rest } = opts;
+    const r = await this.send<{ prompts?: Prompt[] }>(OPERATIONS.recallPrompts, {
+      signal: s, body: { ...rest, query: opts.query ?? '', limit: opts.limit ?? 10 },
+    });
+    return r.prompts ?? [];
+  }
+
+  // ── media, namespaces, health ───────────────────────────────────────────
+
+  /** Turn a media reference into a URL to show. Self-hosted servers only. */
+  async resolveMediaUrl(ref: MediaRef, opts: RequestOptions = {}): Promise<ResolvedMedia> {
+    return this.send(OPERATIONS.resolveMediaUrl, { ...signal(opts), body: { ref } });
+  }
+
+  async namespaces(opts: RequestOptions = {}): Promise<Namespace[]> {
+    return this.send(OPERATIONS.listNamespaces, signal(opts));
+  }
+
+  /** True when the server answers. Needs no valid token. */
+  async health(opts: RequestOptions = {}): Promise<boolean> {
     try {
-      const body = (await resp.json()) as { ok?: boolean };
-      return !!body.ok;
+      return (await this.send<{ ok?: boolean }>(OPERATIONS.health, signal(opts))).ok === true;
     } catch {
       return false;
     }
   }
 
-  // ── webhooks (v0.3.1) ───────────────────────────────────────────────────
+  // ── webhooks ────────────────────────────────────────────────────────────
 
-  async listWebhooks(): Promise<WebhookEndpoint[]> {
-    const payload = await this.json<{ endpoints?: WebhookEndpoint[] }>('GET', '/api/webhooks');
-    return payload.endpoints ?? [];
+  async listWebhooks(opts: RequestOptions = {}): Promise<WebhookEndpoint[]> {
+    return (await this.send<{ endpoints?: WebhookEndpoint[] }>(OPERATIONS.listWebhooks, signal(opts))).endpoints ?? [];
   }
 
-  /**
-   * Register a webhook endpoint. The returned object includes `secret`,
-   * which is exposed exactly once — record it before the call returns.
-   */
-  async createWebhook(url: string, opts: CreateWebhookInput = {}): Promise<WebhookEndpoint> {
-    const body: Record<string, unknown> = { url };
-    if (opts.events) body.events = opts.events;
-    if (opts.description) body.description = opts.description;
-    return this.json<WebhookEndpoint>('POST', '/api/webhooks', body);
+  /** Add a webhook. `secret` is in this answer only: store it now. */
+  async createWebhook(url: string, opts: CreateWebhookInput & RequestOptions = {}): Promise<WebhookEndpoint> {
+    return this.send(OPERATIONS.createWebhook, { ...signal(opts), body: { url, events: opts.events, description: opts.description } });
   }
 
-  async getWebhook(id: string): Promise<WebhookEndpoint | null> {
-    const resp = await this.request('GET', `/api/webhooks/${encodeURIComponent(id)}`);
-    if (resp.status === 404) return null;
-    return this.consume<WebhookEndpoint>(resp);
+  async getWebhook(id: string, opts: RequestOptions = {}): Promise<WebhookEndpoint | null> {
+    return this.send<WebhookEndpoint | null>(OPERATIONS.getWebhook, { ...signal(opts), id, missingOk: true });
   }
 
-  async updateWebhook(id: string, patch: UpdateWebhookInput): Promise<void> {
-    if (
-      patch.url === undefined &&
-      patch.events === undefined &&
-      patch.enabled === undefined &&
-      patch.description === undefined
-    ) {
-      throw new MnueronError(0, 'updateWebhook() requires at least one field');
-    }
-    await this.json<unknown>('PUT', `/api/webhooks/${encodeURIComponent(id)}`, patch);
+  async updateWebhook(id: string, patch: UpdateWebhookInput, opts: RequestOptions = {}): Promise<void> {
+    await this.send(OPERATIONS.updateWebhook, { ...signal(opts), id, body: need(patch, 'updateWebhook') });
   }
 
-  async deleteWebhook(id: string): Promise<void> {
-    const resp = await this.request('DELETE', `/api/webhooks/${encodeURIComponent(id)}`);
-    if (!resp.ok) throw new MnueronError(resp.status, await readErr(resp));
+  async deleteWebhook(id: string, opts: RequestOptions = {}): Promise<void> {
+    await this.send(OPERATIONS.deleteWebhook, { ...signal(opts), id });
   }
 
   // ── internals ───────────────────────────────────────────────────────────
 
-  private buildListQuery(opts: {
-    q?: string;
-    namespace?: string;
-    limit: number;
-    offset: number;
-    created_after?: number;
-    created_before?: number;
-    updated_after?: number;
-    updated_before?: number;
-    metadata_filter?: Record<string, unknown>;
-  }): string {
-    const parts: string[] = [`limit=${opts.limit}`, `offset=${opts.offset}`];
-    if (opts.q) parts.push(`q=${encodeURIComponent(opts.q)}`);
-    if (opts.namespace) parts.push(`namespace=${encodeURIComponent(opts.namespace)}`);
-    if (opts.created_after !== undefined) parts.push(`created_after=${opts.created_after}`);
-    if (opts.created_before !== undefined) parts.push(`created_before=${opts.created_before}`);
-    if (opts.updated_after !== undefined) parts.push(`updated_after=${opts.updated_after}`);
-    if (opts.updated_before !== undefined) parts.push(`updated_before=${opts.updated_before}`);
-    if (opts.metadata_filter) {
-      parts.push(
-        `metadata_filter=${encodeURIComponent(JSON.stringify(opts.metadata_filter))}`,
-      );
+  /** `sent` is how many the server sent, before the filter was checked again. */
+  private async page(opts: ListOptions, q?: string): Promise<{ rows: Memory[]; sent: number }> {
+    const only = withUser(opts.metadata_filter, opts.userId);
+    const rows = (await this.send<Memory[] | null>(OPERATIONS.listMemories, {
+      signal: opts.signal,
+      query: {
+        limit: opts.limit ?? 50, offset: opts.offset ?? 0, q, namespace: opts.namespace,
+        created_after: opts.created_after, created_before: opts.created_before,
+        updated_after: opts.updated_after, updated_before: opts.updated_before,
+        metadata_filter: only && JSON.stringify(only),
+      },
+    })) ?? [];
+    return { rows: allowed(rows, only), sent: rows.length };
+  }
+
+  private async send<T>(op: Operation, call: Call = {}): Promise<T> {
+    const query = Object.entries(call.query ?? {}).filter((e) => e[1] !== undefined)
+      .map(([k, v]) => `${k}=${encodeURIComponent(v as string | number)}`).join('&');
+    const path = call.id === undefined ? op.path : op.path.replace('{id}', encodeURIComponent(call.id));
+    const url = `${this.baseUrl}${path}${query && `?${query}`}`;
+    const { maxRetries = 2, maxRetryWaitMs = 30_000, timeoutMs = 10_000, onRequest } = this.opts;
+    const body = call.body === undefined ? undefined : JSON.stringify(call.body);
+    const headers = body === undefined ? this.headers : { ...this.headers, 'Content-Type': 'application/json' };
+
+    for (let attempt = 0; ; attempt++) {
+      call.signal?.throwIfAborted();
+      const started = Date.now();
+      let resp: Response | undefined;
+      let text = '';
+      let failure: unknown;
+      const ctrl = new AbortController();
+      const stop = () => ctrl.abort(call.signal?.reason);
+      call.signal?.addEventListener('abort', stop, { once: true });
+      // Covers reading the answer too, not only waiting for it to begin.
+      const timer = setTimeout(() => ctrl.abort(new DOMException(`no answer within ${timeoutMs} ms`, 'TimeoutError')), timeoutMs);
+      try {
+        const r = await this.fetchImpl(url, { method: op.method, headers, body, signal: ctrl.signal });
+        text = await r.text();
+        resp = r;
+      } catch (e) {
+        failure = e;
+      } finally {
+        clearTimeout(timer);
+        call.signal?.removeEventListener('abort', stop);
+      }
+      onRequest?.({ method: op.method, path: op.path, status: resp?.status ?? 0, attempt: attempt + 1, ms: Date.now() - started });
+      call.signal?.throwIfAborted();
+
+      if (resp?.ok) return (text ? JSON.parse(text) : undefined) as T;
+      if (resp?.status === 404 && call.missingOk) return null as T;
+      const wait = attempt < maxRetries ? retryWait(op, resp, attempt, maxRetryWaitMs) : undefined;
+      if (wait === undefined) {
+        if (!resp) throw failure;
+        throw toError(resp, text);
+      }
+      await sleep(wait, call.signal);
     }
-    return parts.join('&');
-  }
-
-  private async request(
-    method: string,
-    path: string,
-    body?: unknown,
-  ): Promise<Response> {
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), this.timeoutMs);
-    try {
-      return await this.fetchImpl(`${this.baseUrl}${path}`, {
-        method,
-        headers: this.headers,
-        body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: ctrl.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-  }
-
-  /** Send a request and parse JSON. Throws on non-2xx. */
-  private async json<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const resp = await this.request(method, path, body);
-    return this.consume<T>(resp);
-  }
-
-  private async consume<T>(resp: Response): Promise<T> {
-    if (!resp.ok) throw new MnueronError(resp.status, await readErr(resp));
-    if (resp.status === 204) return undefined as unknown as T;
-    return (await resp.json()) as T;
   }
 }
 
-async function readErr(resp: Response): Promise<string> {
-  try {
-    const text = await resp.text();
-    try {
-      const body = JSON.parse(text) as { error?: string };
-      if (typeof body.error === 'string') return body.error;
-    } catch {
-      /* not json */
-    }
-    return text || resp.statusText;
-  } catch {
-    return resp.statusText;
+/** `client.memory`: the memory calls, each taking one object. */
+export class MemoryResource {
+  constructor(private readonly client: Mnueron) {}
+  add(input: { content: string } & SaveOptions & RequestOptions): Promise<Memory> {
+    const { content, ...rest } = input;
+    return this.client.save(content, rest);
   }
+  search(input: { query: string } & QueryOptions): Promise<Memory[]> {
+    const { query, ...rest } = input;
+    return this.client.search(query, rest);
+  }
+  list(opts?: ListOptions): Promise<Memory[]> { return this.client.list(opts); }
+  get(id: string, opts?: RequestOptions): Promise<Memory | null> { return this.client.get(id, opts); }
+  update(id: string, patch: UpdateInput, opts?: RequestOptions): Promise<Memory> { return this.client.update(id, patch, opts); }
+  delete(id: string, opts?: RequestOptions): Promise<void> { return this.client.delete(id, opts); }
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────
+
+const signal = (o: RequestOptions): RequestOptions => ({ signal: o.signal });
+
+function need<T extends object>(body: T, what: string): T {
+  if (!Object.values(body).some((v) => v !== undefined)) throw new MnueronError(0, `${what}() requires at least one field`);
+  return body;
+}
+
+function withUser(metadata?: Json, userId?: string): Json | undefined {
+  return userId === undefined ? metadata : { ...metadata, end_user_id: userId };
+}
+
+/**
+ * Drop memories the filter doesn't allow. The server should have done that
+ * already; one user's memories must never reach another.
+ */
+function allowed(rows: Memory[], only?: Json): Memory[] {
+  return only ? rows.filter((m) => contains(m.metadata ?? {}, only)) : rows;
+}
+
+/** Same rule as Postgres `@>`: everything in `want` is in `have`. */
+function contains(have: unknown, want: unknown): boolean {
+  if (Array.isArray(want)) return Array.isArray(have) && want.every((w) => have.some((h) => contains(h, w)));
+  if (want && typeof want === 'object') {
+    return !!have && typeof have === 'object' && !Array.isArray(have) &&
+      Object.entries(want).every(([k, v]) => v === undefined || (Object.hasOwn(have, k) && contains((have as Json)[k], v)));
+  }
+  return have === want;
+}
+
+/** How long to wait before trying again, or undefined to stop. */
+function retryWait(op: Operation, resp: Response | undefined, attempt: number, maxWait: number): number | undefined {
+  const status = resp?.status ?? 0;
+  // A write is only sent again after 429: the server refuses those before it
+  // does anything. After any other failure it may already have been done.
+  if (status !== 429 && !(op.safe && [0, 408, 502, 503, 504].includes(status))) return undefined;
+  const told = retryAfter(resp);
+  if (told !== undefined) return told * 1000 <= maxWait ? told * 1000 : undefined;
+  return Math.min(maxWait, 250 * 2 ** attempt) * (0.5 + Math.random() / 2);
+}
+
+function retryAfter(resp?: Response): number | undefined {
+  const raw = resp?.headers.get('retry-after');
+  return raw && /^\d+(\.\d+)?$/.test(raw.trim()) ? Number(raw) : undefined;
+}
+
+function toError(resp: Response, text: string): MnueronError {
+  let code: string | undefined;
+  let message: string | undefined;
+  try {
+    const b = JSON.parse(text) as { error?: unknown; message?: unknown };
+    if (typeof b.error === 'string') code = b.error;
+    if (typeof b.message === 'string') message = b.message;
+  } catch { /* not JSON */ }
+  const say = code && message ? `${code}: ${message}` : code ?? message ?? (text.slice(0, 500) || resp.statusText);
+  return new MnueronError(resp.status, say, code, retryAfter(resp));
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((done, fail) => {
+    const stop = () => { clearTimeout(timer); fail(signal!.reason); };
+    const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); done(); }, ms);
+    signal?.addEventListener('abort', stop, { once: true });
+  });
 }
 
 // ── Webhook signature verification ─────────────────────────────────────────
@@ -463,56 +701,19 @@ async function readErr(resp: Response): Promise<string> {
  * }
  * ```
  *
- * Uses Node's `node:crypto` if available; falls back to Web Crypto
- * (browser / Workers / Deno / Bun).
+ * Uses Web Crypto, so it works in Node, Workers, Deno and Bun.
  */
 export async function verifyWebhookSignature(
   secret: string,
   body: Uint8Array | string,
   signatureHeader: string | undefined | null,
 ): Promise<boolean> {
-  if (!signatureHeader) return false;
-  const expected = await computeHmacHex(secret, body);
-  const got = signatureHeader.trim();
-  return timingSafeEqualHex(`sha256=${expected}`, got);
-}
-
-async function computeHmacHex(secret: string, body: Uint8Array | string): Promise<string> {
-  const bodyBytes = typeof body === 'string' ? new TextEncoder().encode(body) : body;
-  // Try Node first
-  try {
-    const nodeCrypto = await import('node:crypto');
-    return nodeCrypto
-      .createHmac('sha256', secret)
-      .update(Buffer.from(bodyBytes))
-      .digest('hex');
-  } catch {
-    // Fall through to Web Crypto
-  }
-  const subtle = (globalThis as { crypto?: Crypto }).crypto?.subtle;
-  if (!subtle) {
-    throw new MnueronError(0, 'no HMAC implementation available (need node:crypto or Web Crypto)');
-  }
-  const key = await subtle.importKey(
-    'raw',
-    new TextEncoder().encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const sig = await subtle.sign('HMAC', key, bodyBytes);
-  return bufferToHex(new Uint8Array(sig));
-}
-
-function bufferToHex(buf: Uint8Array): string {
-  let s = '';
-  for (let i = 0; i < buf.length; i++) s += buf[i]!.toString(16).padStart(2, '0');
-  return s;
-}
-
-function timingSafeEqualHex(a: string, b: string): boolean {
-  if (a.length !== b.length) return false;
-  let diff = 0;
-  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
-  return diff === 0;
+  const hex = /^sha256=([0-9a-f]{64})$/.exec(signatureHeader?.trim() ?? '')?.[1];
+  if (!hex) return false;
+  const text = new TextEncoder();
+  const subtle = (globalThis.crypto ?? (await import('node:crypto')).webcrypto).subtle;
+  const key = await subtle.importKey('raw', text.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['verify']);
+  const signature = Uint8Array.from(hex.match(/../g)!, (h) => parseInt(h, 16));
+  // verify() compares in constant time.
+  return subtle.verify('HMAC', key, signature, typeof body === 'string' ? text.encode(body) : new Uint8Array(body));
 }

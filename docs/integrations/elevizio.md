@@ -10,6 +10,12 @@ mnueron as the memory layer.
 > reference** (not the bytes), scoped per Elevizio user, behind Elevizio's
 > single org API key.
 
+> **Check first which server you use.** The `media` field and `/media/resolve` below
+> exist on self-hosted servers only. The hosted service ignores `media`: save
+> generated images there with `capturePrompt` / `POST /api/prompts/capture`
+> (`output_url`, `output_kind`, `model`, `parameters`) and find them with
+> `recallPrompts`. `POST /api/memories/search` answers `{ query, hits }` on hosted.
+
 ---
 
 ## The shape of the integration

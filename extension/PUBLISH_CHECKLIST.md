@@ -22,6 +22,10 @@ publicly under the extension on the store, so pick something brand-aligned.
 
 ## 2. Package the extension
 
+Use `npm run package:chrome` (or `package:edge`) in the repository root. It takes
+only the files the extension loads and checks for what the stores refuse. The
+PowerShell steps below are the old way.
+
 The `extension/` directory contains BOTH the shippable extension files
 AND publishing materials (CHROME_STORE_LISTING.md, PUBLISH_CHECKLIST.md,
 SCREENSHOTS.md, store-assets/). We need to zip ONLY the shippable files.

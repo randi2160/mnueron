@@ -1,12 +1,14 @@
 # Chrome Web Store listing — mnueron extension
 
 Everything you need to copy-paste into the Chrome Web Store Developer
-Dashboard when submitting v0.2.6. Keep this file in sync with the live
+Dashboard when submitting v0.3.0. Keep this file in sync with the live
 listing so the next submission is one diff away from ready.
 
-**Permissions changed in v0.2.6:** `scripting` was removed — the only
-permissions to justify are `storage`, `activeTab`, `tabs`, and the host
-permissions below.
+**Changed in v0.3.0:** the listing no longer says that Gemini chats can be saved,
+because they can't yet. The token stays on the computer. No new permissions:
+`storage`, `activeTab`, `tabs` and the hosts below.
+
+For Microsoft Edge use `docs/sdk/EDGE_STORE_SUBMISSION_CHECKLIST.md`.
 
 ---
 
@@ -15,7 +17,7 @@ permissions below.
 | Field | Value |
 | --- | --- |
 | **Name** | mnueron — AI chat memory |
-| **Short description (≤132 chars)** | Save your Claude, ChatGPT, and Gemini conversations into a personal memory layer. Local-first; cloud sync optional. |
+| **Short description (≤132 chars)** | Save your Claude and ChatGPT conversations to your own mnueron memory, on your computer or in the cloud, and find them again. |
 | **Category** | Productivity |
 | **Language** | English (United States) |
 | **Homepage URL** | https://mnueron.com |
@@ -26,15 +28,17 @@ permissions below.
 
 ## Detailed description (paste into the "Description" field)
 
-mnueron gives every AI tool a memory. Save your conversations from Claude,
-ChatGPT, and Gemini into a single searchable memory layer that follows you
+mnueron gives every AI tool a memory. Save your conversations from Claude
+and ChatGPT into a single searchable memory layer that follows you
 across every AI tool you use — Claude Desktop, Cursor, Windsurf, Cline, and
 any app you build.
 
 ### What this extension does
-• One-click "Save this chat" on claude.ai, chatgpt.com, and gemini.google.com.
+• One-click "Save" on claude.ai and chatgpt.com.
+• Find saved memories from claude.ai, chatgpt.com and gemini.google.com, and put
+  them in your prompt. (Saving from Gemini is not possible yet.)
 • Optional background sync — capture new messages as you have them.
-• History backfill — pull conversations you've already had.
+• History backfill — import the claude.ai conversations you've already had.
 • Choose where memories go: local mnueron CLI on your machine, or your
   hosted mnueron account at mnueron.com.
 
@@ -50,7 +54,7 @@ any app you build.
 1. Install the extension.
 2. Open the popup, point it at either local mnueron (default
    http://127.0.0.1:3122) or your mnueron.com account API token.
-3. Visit claude.ai / chatgpt.com / gemini.google.com — click the mnueron
+3. Visit claude.ai or chatgpt.com — click the mnueron
    icon to capture the current conversation. Or enable background sync to
    capture automatically.
 
@@ -61,7 +65,7 @@ any app you build.
 
 ### What does NOT get saved
 • No browsing history outside the supported AI sites.
-• No data from sites that aren't claude.ai, chatgpt.com, or gemini.google.com.
+• Nothing from any other site.
 • No third-party tracking. No analytics. No ad targeting.
 
 mnueron is fully open source under MIT. The hosted backend is source-available
@@ -72,7 +76,7 @@ mnueron is fully open source under MIT. The hosted backend is source-available
 ## Single purpose declaration
 
 mnueron's single purpose is **to save and recall conversations from supported
-AI websites (Claude, ChatGPT, Gemini) into a personal memory store that the
+AI websites (Claude, ChatGPT) into a personal memory store that the
 user controls**. The extension performs no other functions: no ad insertion,
 no analytics, no content modification.
 
@@ -108,7 +112,7 @@ the popup.
 | `https://claude.ai/*` | Read conversation content for the user's explicit capture. |
 | `https://chatgpt.com/*` | Same — ChatGPT. |
 | `https://chat.openai.com/*` | Legacy ChatGPT URL, same purpose. |
-| `https://gemini.google.com/*` | Same — Gemini. |
+| `https://gemini.google.com/*` | Show the user's saved memories next to the prompt box. Chats there are not read or saved. |
 | `https://mnueron.com/*` | Send captured memories to the user's mnueron.com hosted account when configured. |
 | `https://*.mnueron.com/*` | Self-hosted mnueron deployments at subdomains. |
 | `http://localhost/*` | Send captured memories to a local mnueron CLI running on the user's own computer. This is the default "no account" path. |
@@ -130,7 +134,7 @@ When Chrome Web Store asks the standardized privacy form:
 | Does this extension collect/transmit personally identifiable information? | No — except the user's own conversation content, which only goes to the user's own backend. |
 | Health information? | No |
 | Financial / payment info? | No |
-| Authentication info? | Yes — API token the user provides. Stored locally in browser.storage.sync, transmitted only to the user's configured mnueron backend over HTTPS. |
+| Authentication info? | Yes — API token the user provides. Kept in the browser's local storage on that computer, transmitted only to the user's configured mnueron backend over HTTPS. |
 | Personal communications (emails, messages)? | Yes — conversation content from the supported AI sites that the user explicitly chooses to capture. Transmitted only to the user's configured mnueron backend over HTTPS. |
 | Location? | No |
 | Web history / browsing activity? | No — extension only operates on the four supported AI domains. |

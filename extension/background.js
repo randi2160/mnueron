@@ -12,6 +12,8 @@
  * state in module-level variables; persist to chrome.storage instead.
  */
 
+import { mayAsk, readSettings, settingsFor, wait, writeSettings } from './lib/platform.js';
+
 const DEFAULTS = Object.freeze({
   local_url: 'http://localhost:3122',
   // Default the hosted URL to the canonical mnueron.com so users don't have
@@ -28,15 +30,15 @@ const DEFAULTS = Object.freeze({
   ambient_namespace: '',
   namespace_prefix: 'web',     // memories saved as `${prefix}-${site}` namespace
   prefer_hosted: false,        // if true, use hosted_url (with token); else local
+  notifications: true,
 });
 
 async function getSettings() {
-  const stored = await chrome.storage.sync.get(Object.keys(DEFAULTS));
-  return { ...DEFAULTS, ...stored };
+  return readSettings(DEFAULTS);
 }
 
 async function setSettings(patch) {
-  await chrome.storage.sync.set(patch);
+  await writeSettings(patch);
 }
 
 // ─── HTTP client ───────────────────────────────────────────────────────────
@@ -93,6 +95,12 @@ async function apiFetch(path, opts = {}) {
   let r;
   try {
     r = await fetch(url + path, { ...opts, headers });
+    // Importing many chats runs into the limit of 60 saves a minute. The
+    // server says how long to wait and has saved nothing yet, so ask again.
+    for (let again = 0; r.status === 429 && again < 2; again++) {
+      await wait(Math.min(Number(r.headers?.get('retry-after')) || 5, 65) * 1000);
+      r = await fetch(url + path, { ...opts, headers });
+    }
   } catch {
     throw new Error(
       hosted
@@ -673,7 +681,9 @@ async function startBackfill() {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   (async () => {
     try {
-      if (msg.type === 'mnueron:capture') {
+      if (!mayAsk(msg?.type, sender)) {
+        sendResponse({ ok: false, error: 'not allowed from a web page' });
+      } else if (msg.type === 'mnueron:capture') {
         // The button on the page: use the tab it's in. A service worker has no
         // "current window", so asking for the active tab can pick another one.
         const tab = sender.tab ?? (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0];
@@ -683,7 +693,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } else if (msg.type === 'mnueron:ping') {
         sendResponse({ ok: true, status: await ping() });
       } else if (msg.type === 'mnueron:get_settings') {
-        sendResponse({ ok: true, settings: await getSettings() });
+        sendResponse({ ok: true, settings: settingsFor(sender, await getSettings()) });
       } else if (msg.type === 'mnueron:open_options') {
         // Asked by the suggestions overlay onboarding card. Content scripts
         // can't open the options page directly under MV3 — they have to
@@ -806,6 +816,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
   })();
   return true;   // keep the channel open for async sendResponse
+});
+
+// Keyboard shortcut. The result shows as a badge on the toolbar button.
+chrome.commands?.onCommand.addListener(async (command, tab) => {
+  if (command !== 'capture-chat' || !tab) return;
+  let text = '✓';
+  try { await captureFromTab(tab.id, tab.url); } catch (e) { text = '!'; console.warn('[mnueron] shortcut save failed:', e?.message ?? e); }
+  await chrome.action.setBadgeText({ tabId: tab.id, text });
+  await wait(4000);
+  await chrome.action.setBadgeText({ tabId: tab.id, text: '' }).catch(() => {});
 });
 
 // First install: open options page so the user can set the backend URL.

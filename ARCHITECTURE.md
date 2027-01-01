@@ -157,5 +157,5 @@ prompt-inject downstream agents. Mitigations: short-lived tokens with
 rotation + last-used tracking; RLS at the DB layer (covered above); strip
 control sequences and tag user-provided memory clearly when returning to
 agents so prompt-injection at recall time is contained, not silent. Secret
-redaction at write time (regex + entropy scanner) before content hits storage
+redaction at write time (known key formats, and names such as `Password=`) before content hits storage
 catches the most common "agent accidentally captured an AWS key" failure.

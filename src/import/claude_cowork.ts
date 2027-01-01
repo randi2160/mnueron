@@ -37,6 +37,7 @@ import { homedir, platform } from 'node:os';
 import { join } from 'node:path';
 
 import type { Provider, SaveMemoryInput } from '../store/provider.js';
+import { redact } from '../store/redactor.js';
 import { countRoleHeaders } from '../store/chunking.js';
 
 const MAX_TRANSCRIPT_CHARS = 10_000_000; // chunker splits per-turn; cap just prevents runaway
@@ -341,7 +342,8 @@ export function importFromCoworkSession(
   let content = parts.join('\n').trim();
   let truncated = false;
   if (content.length > MAX_TRANSCRIPT_CHARS) {
-    content = content.slice(0, MAX_TRANSCRIPT_CHARS) +
+    // Mask first: half a secret at the cut would not be recognised later.
+    content = redact(content).content.slice(0, MAX_TRANSCRIPT_CHARS) +
       `\n\n[truncated — original ${content.length} chars]`;
     truncated = true;
   }

@@ -23,7 +23,7 @@ import {
   getProceduralById, listProcedural, recallProcedural, deleteProcedural,
   type ProceduralMemory, type SaveProceduralInput,
 } from './procedural.js';
-import { redact } from './redactor.js';
+import { maskInput, redact } from './redactor.js';
 import type {
   Provider, Memory, SaveMemoryInput, SearchInput, ListInput, NamespaceInfo,
   MemoryFilters, BulkSearchInput, BulkSearchResult, UpdateMemoryInput,
@@ -135,27 +135,6 @@ function rowToEntity(row: {
     mention_count: row.mention_count,
     first_seen_at: row.first_seen_at,
     last_seen_at: row.last_seen_at,
-  };
-}
-
-/**
- * Run pre-save transforms in fixed order:
- *   1. Redact secrets — never store API keys / JWTs / etc.
- *   2. (Later) plugin processors can hook here.
- * Returns the (possibly modified) input. Metadata is augmented with
- * `redacted_count` and `redacted_kinds` when redaction fired.
- */
-function preSaveTransform(input: SaveMemoryInput): SaveMemoryInput {
-  const r = redact(input.content);
-  if (r.count === 0) return input;
-  return {
-    ...input,
-    content: r.content,
-    metadata: {
-      ...(input.metadata ?? {}),
-      redacted_count: r.count,
-      redacted_kinds: r.kinds,
-    },
   };
 }
 
@@ -446,7 +425,7 @@ export class LocalProvider implements Provider {
     // 1. Redact secrets BEFORE chunking — so partial secret tokens at chunk
     //    boundaries can't slip through. Single source of truth for what
     //    hits SQLite.
-    const transformed = preSaveTransform(input);
+    const transformed = maskInput(input);
 
     // 1b. Idempotent fast-path. A single (non-chunked) synced memory we
     //     already hold is a no-op — return the stored row WITHOUT running
@@ -806,7 +785,7 @@ export class LocalProvider implements Provider {
     let saved = 0, errors = 0, skipped = 0;
 
     // 1. Redact secrets up front, same as save().
-    const redactedInputs = inputs.map(preSaveTransform);
+    const redactedInputs = inputs.map(maskInput);
 
     // 2. Expand long inputs into per-chunk memories before we save. A backfill
     // of 50 chats where each is 100KB becomes ~500 small memories,

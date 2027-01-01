@@ -20,10 +20,12 @@ other companies (Elevizio and beyond) push their users' prompts into mnueron?"
 
 ## TL;DR — direct answers
 
-- **Do we strip the prompt, or take it as-is?** The **hosted API takes prompt
-  content verbatim.** The `POST /api/memories` path summarizes (optionally)
-  and embeds, but it does **not** redact, sanitize, or moderate. **Local mode**
-  (CLI/MCP) does strip *secrets* (API keys, tokens, private keys) on save.
+- **Do we strip the prompt, or take it as-is?** The mnueron package (CLI/MCP)
+  masks *secrets* (API keys, tokens, private keys, passwords) before it saves,
+  in local mode and in hosted mode, so they do not leave the computer. The API
+  at mnueron.com masks them again on `POST /api/memories`. The self-hosted
+  server in `server/` takes content **verbatim**: a client that is not the
+  mnueron package can still save a secret there. Nothing else is moderated.
 - **Do we scan for PHI?** No. There is no PHI/HIPAA content detection anywhere.
 - **Do we scan for PII?** Not by default. PII redaction exists only as an
   **optional, off-by-default plugin** (`mnueron-plugin-redact-pii`) in the
@@ -31,7 +33,8 @@ other companies (Elevizio and beyond) push their users' prompts into mnueron?"
 - **Do we scan for illegal / "bad" words / disallowed content?** No. There is
   no profanity filter, no content moderation, no CSAM/illegal-content
   detection, no NSFW classification.
-- **Do we sanitize?** Only **secret redaction**, and only in local mode.
+- **Do we sanitize?** Only **secret redaction**. It knows common formats and
+  names, so it can miss a password in ordinary prose ("my password is ...").
 - **So whose job is content compliance today?** The **client's.** Unless a
   client enables a processor, mnueron treats prompt text as opaque and stores
   it as sent. This must be stated in the contract/DPA before onboarding.
@@ -42,7 +45,7 @@ other companies (Elevizio and beyond) push their users' prompts into mnueron?"
 
 | Control | Where | Scope | On by default? |
 |---|---|---|---|
-| Secret redaction (API keys, tokens, PEM keys, basic-auth URLs) | `src/store/redactor.ts`, called at `src/store/local.ts:108` | **Local mode only** | Yes (local) |
+| Secret redaction (API keys, tokens, PEM keys, passwords in addresses, and passwords or keys known by their name such as `Password=` or `"apiKey":`) | `maskInput` in `src/store/redactor.ts`, called by `src/store/local.ts` and `src/store/remote.ts` | Package, local and hosted mode; not the self-hosted `server/` | Yes |
 | PII redaction | `mnueron-plugin-redact-pii` (example plugin) | Local plugin system | **No** |
 | Tenant isolation (org_id RLS) | `server/schema.sql`, `withTenantScope()` | Hosted | Yes |
 | Credential encryption (pgcrypto / AWS KMS envelope) | hosted `org_secrets`, security doc | Hosted | Yes |
@@ -56,9 +59,9 @@ avoid false positives.
 
 ## What does NOT exist (the gaps)
 
-1. **Hosted save path performs no content redaction at all.** `redact()` is
+1. **The self-hosted server performs no content redaction at all.** `redact()` is
    imported in `src/store/local.ts` but **not** in `server/index.ts`. A secret
-   pasted into a prompt and sent to the hosted API is stored in plaintext.
+   sent to a self-hosted server by another client is stored in plaintext.
 2. **No PII detection/redaction on by default** (names, emails, phone, SSN,
    addresses, payment data) in either mode's default path.
 3. **No PHI detection.** Nothing recognizes diagnoses, MRNs, medication, or
@@ -96,7 +99,7 @@ until they turn on the processors below.
 Grouped by area. ✅ = in place, ⚠️ = partial / config-dependent, ❌ = not present.
 
 ### Data handling & sanitization
-- ⚠️ Secret redaction at write — present in local, **missing in hosted API**. *(Wire `redact()` into the hosted save path.)*
+- ⚠️ Secret redaction at write — present in the package (local and hosted mode) and at mnueron.com, **missing in the self-hosted `server/`**. *(Wire `redact()` into its save path.)*
 - ❌ PII detection/redaction by default (email, phone, SSN, address, card).
 - ❌ PHI detection (HIPAA 18 identifiers) and a HIPAA-safe write path.
 - ❌ Content moderation: profanity, hate, violence, sexual, self-harm, illegal.
@@ -138,7 +141,7 @@ Grouped by area. ✅ = in place, ⚠️ = partial / config-dependent, ❌ = not 
 Ordered by leverage. None require re-architecting — they slot into the
 existing save path and the plugin/processor model.
 
-1. **Wire `redact()` into the hosted save path** (`server/index.ts`,
+1. **Wire `redact()` into the self-hosted save path** (`server/index.ts`,
    `POST /v1/memories` and `/bulk`). Cheapest, highest-trust win — stops
    secrets landing in hosted plaintext. Stamp `metadata.redacted_count`.
 2. **Add a pluggable content-processor stage on write** (mirror the local
@@ -176,7 +179,7 @@ existing save path and the plugin/processor model.
 > RLS, encrypted credentials (pgcrypto/AWS KMS), audit logging, TLS — and a
 > per-end-user isolation model. mnueron does **not** currently inspect or
 > moderate memory **content**: prompts are stored as the client sends them,
-> with secret-only redaction in local mode. Clients are responsible for
+> with secret-only redaction in the mnueron package and at mnueron.com. Clients are responsible for
 > sanitizing PII/PHI and screening disallowed content before saving, unless
 > they enable mnueron's optional content processors. HIPAA requires our
 > Enterprise BAA + KMS path; SOC 2 Type II is not yet attested."

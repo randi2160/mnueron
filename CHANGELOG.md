@@ -9,6 +9,20 @@ messages and PR descriptions.
 
 In the repo on `main` but not yet published.
 
+### Security
+- **Passwords are masked, not only keys with a known format.** Chat and file
+  imports kept passwords such as `Password=...` in a .NET connection string.
+  Now masked: passwords in connection strings, environment variables, JSON, YAML
+  and command lines; passwords in any address (`postgres://`, `mongodb+srv://`,
+  `redis://`, not only `https://`); and keys known by their name (`SecretKey`,
+  `aws_secret_access_key`, `apiKey`, `AccountKey`).
+- **Hosted mode masks on your computer**, before the text is sent. Until now only
+  the server did.
+- **Masking comes before cutting.** A secret on the edge of a chunk or of a
+  shortened chat could stay readable in part. Titles are masked too.
+- Memories saved earlier are not changed. Delete those that hold a password and
+  replace the password.
+
 ## [0.6.0] — 2026-05-28
 
 Officially adds **OpenAI Codex** as a first-class supported AI tool, plus the

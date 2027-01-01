@@ -9,6 +9,7 @@
  * pointer when present, otherwise by created_at.
  */
 import { readFile } from 'node:fs/promises';
+import { redact } from '../store/redactor.js';
 import type { SaveMemoryInput } from '../store/provider.js';
 
 const MAX_CHARS = 8000;
@@ -90,7 +91,8 @@ function renderTranscript(conv: OpenAIConversation): string {
 
   let out = parts.join('\n').trim();
   if (out.length > MAX_CHARS) {
-    out = out.slice(0, MAX_CHARS) + `\n\n[truncated — original ${out.length} chars]`;
+    // Mask first: half a secret at the cut would not be recognised later.
+    out = redact(out).content.slice(0, MAX_CHARS) + `\n\n[truncated — original ${out.length} chars]`;
   }
   return out;
 }

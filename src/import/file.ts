@@ -33,6 +33,7 @@ import { existsSync } from 'node:fs';
 import { resolve, basename } from 'node:path';
 
 import { chunkContent } from '../store/chunking.js';
+import { redact } from '../store/redactor.js';
 import type { SaveMemoryInput } from '../store/provider.js';
 
 /** Default chunk size (chars) for document imports — small enough to keep
@@ -91,8 +92,10 @@ export async function planDocImport(
     throw new Error(`File not found: ${abs}`);
   }
 
-  const content = await readFile(abs, 'utf8');
-  const sizeBytes = Buffer.byteLength(content, 'utf8');
+  const raw = await readFile(abs, 'utf8');
+  const sizeBytes = Buffer.byteLength(raw, 'utf8');
+  // Mask before cutting into chunks: a secret on a cut would stay readable.
+  const { content } = redact(raw);
 
   const chunkSize = opts.chunkSize && opts.chunkSize > 0
     ? Math.floor(opts.chunkSize)

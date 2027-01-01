@@ -217,6 +217,13 @@ mnueron import ~/Downloads/conversations.json --ns my-project
 Auto-detects Claude vs OpenAI format. Each conversation becomes a searchable
 memory tagged `imported`.
 
+Passwords and keys are masked before anything is saved or sent, for every
+import: known key formats, passwords in addresses (`postgres://user:...@host`)
+and values with a telling name (`Password=...`, `DB_PASSWORD=...`,
+`"apiKey": "..."`). You see `[REDACTED:password]` in their place. A password in
+an ordinary sentence can't be recognised, and memories saved before this version
+are not changed, so replace any password you ever pasted into a chat.
+
 ### Import your Claude Cowork sessions
 
 If you use Claude's "Cowork" mode (the desktop app's local agent mode), every

@@ -2,6 +2,7 @@ import type {
   Provider, Memory, SaveMemoryInput, SearchInput, ListInput, NamespaceInfo,
 } from './provider.js';
 import { chunkContent, chunkTimeMetadata } from './chunking.js';
+import { maskInput } from './redactor.js';
 import { randomUUID } from 'node:crypto';
 
 /**
@@ -103,7 +104,9 @@ export class RemoteProvider implements Provider {
     return (await res.json()) as T;
   }
 
-  async save(input: SaveMemoryInput): Promise<Memory> {
+  async save(raw: SaveMemoryInput): Promise<Memory> {
+    // Secrets are masked here, so they never leave this computer.
+    const input = maskInput(raw);
     const content = input.content ?? '';
     if (content.length > HOSTED_PER_MEMORY_CHAR_CAP || content.length > CHUNK_SOFT_TARGET * 2) {
       await this.bulkSave([input]);
@@ -126,7 +129,8 @@ export class RemoteProvider implements Provider {
     if (inputs.length === 0) return { saved: 0, errors: 0 };
 
     const expanded: SaveMemoryInput[] = [];
-    for (const it of inputs) {
+    for (const raw of inputs) {
+      const it = maskInput(raw); // before cutting: a secret on a cut would stay readable
       const chunks = chunkContent(it.content ?? '');
       if (chunks.length <= 1) {
         expanded.push({ ...it, metadata: chunkTimeMetadata(it.metadata) });

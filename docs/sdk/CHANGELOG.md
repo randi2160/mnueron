@@ -12,6 +12,12 @@
   was copied to your other devices. After the update, other computers ask for it once. Scripts on
   chat pages can no longer see the token or change settings.
 
+### Local memory
+- **`metadata_filter` works.** It always failed in local mode, with an error in the dashboard API and
+  silently elsewhere: the Claude Code hook never found a project's latest session summaries.
+- Search by meaning now keeps to date and metadata filters. It only kept to the namespace.
+- A `metadata_filter` that isn't a JSON object is an error instead of being ignored.
+
 ### Extension 0.3.0
 - One build for Chrome and Microsoft Edge.
 - Shortcuts work now: Alt+Shift+M opens mnueron, Alt+Shift+S saves the chat. The Options page showed

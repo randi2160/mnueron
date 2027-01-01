@@ -30,7 +30,7 @@ Written by \`contracts/parity.mjs\` from the SDK sources and \`openapi.yaml\` ${
 | --- | --- | --- | --- | ${names.map(() => '---').join(' | ')} |
 ${rows.map((o) => `| \`${o.id}\` (${o.method} ${o.path}) | ${['hosted', 'self-hosted', 'local'].map((s) => (o.servers.includes(s) ? 'yes' : '–')).join(' | ')} | ${names.map((n) => (has(n, o.id) ? 'yes' : '**no**')).join(' | ')} |`).join('\n')}
 
-`searchMemories` is left out on purpose: each SDK's search uses `listMemories` with `q`, or `bulkSearch` when it filters on metadata, and those two give the same answer on every server.
+\`searchMemories\` is left out on purpose: each SDK's search uses \`listMemories\` with \`q\`, or \`bulkSearch\` when it filters on metadata, and those two give the same answer on every server.
 
 Only in the API, on self-hosted servers: ${docs.map((o) => `\`${o.id}\``).join(', ')}.
 

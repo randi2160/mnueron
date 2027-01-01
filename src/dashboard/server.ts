@@ -138,7 +138,10 @@ async function route(p: Provider, req: IncomingMessage, res: ServerResponse) {
     const updated_after  = parseEpochMs(url.searchParams.get('updated_after'));
     const updated_before = parseEpochMs(url.searchParams.get('updated_before'));
     // v0.2.4 — metadata containment via URL-encoded JSON
-    const metadata_filter = parseJsonObject(url.searchParams.get('metadata_filter'));
+    const rawFilter = url.searchParams.get('metadata_filter');
+    const metadata_filter = parseJsonObject(rawFilter);
+    // Going on without a filter that was asked for would show too much.
+    if (rawFilter && !metadata_filter) return sendJson(res, 400, { error: 'metadata_filter must be a JSON object' });
 
     const filters = {
       namespace, created_after, created_before, updated_after, updated_before, metadata_filter,

@@ -35,6 +35,8 @@ Written by `contracts/parity.mjs` from the SDK sources and `openapi.yaml` 1.0.0.
 | `updateRunbook` (PATCH /procedural/{id}) | yes | – | – | yes | yes | yes | yes | yes |
 | `updateWebhook` (PUT /webhooks/{id}) | yes | – | – | yes | yes | yes | yes | yes |
 
+`searchMemories` is left out on purpose: each SDK's search uses `listMemories` with `q`, or `bulkSearch` when it filters on metadata, and those two give the same answer on every server.
+
 Only in the API, on self-hosted servers: `createDoc`, `deleteDoc`, `getDoc`, `listDocs`, `updateDoc`.
 
 ## How each SDK behaves

@@ -59,4 +59,5 @@ registry, and someone outside has used it.
 
 Change the server first, then `openapi.yaml`, then the fixtures; the SDKs fail until
 they follow. Adding a call or an optional field: minor version. Removing or
-renaming: a new major version, and the old one keeps working for at least six months.
+renaming: a new major version, with the old one kept running for a while. How long is
+still to be decided; six months is the proposal.

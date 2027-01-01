@@ -5,7 +5,8 @@
 //   MNUERON_TEST_URL=http://localhost:3111 MNUERON_TEST_TOKEN_A=... MNUERON_TEST_TOKEN_B=... node contracts/live.mjs
 //
 // A and B must be tokens of two different workspaces made for testing. Without
-// B the workspace checks are left out, and it says so.
+// B the workspace checks are left out, and it says so. For "mnueron dashboard"
+// set MNUERON_TEST_LOCAL=1 and any token.
 import assert from 'node:assert/strict';
 import { Mnueron, MnueronError } from '../sdks/typescript/dist/index.js';
 
@@ -23,7 +24,8 @@ const step = async (name, f) => {
 
 let one, two;
 await step('health', async () => assert.equal(await A.health(), true));
-await step('a wrong token is refused', async () => assert.rejects(new Mnueron({ baseUrl, apiKey: 'mnu_wrong' }).list(), { status: 401 }));
+if (process.env.MNUERON_TEST_LOCAL) console.log('left out: tokens, which a local server does not use');
+else await step('a wrong token is refused', async () => assert.rejects(new Mnueron({ baseUrl, apiKey: 'mnu_wrong' }).list(), { status: 401 }));
 await step('save for two end users', async () => {
   one = await A.save('The made-up cat likes tuna', { namespace: ns, userId: 'u_1', tags: ['pets'] });
   two = await A.save('The made-up cat likes salmon', { namespace: ns, userId: 'u_2', metadata: { old: 1, keep: { deep: true } } });

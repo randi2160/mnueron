@@ -17,6 +17,7 @@
 
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE EXTENSION IF NOT EXISTS citext;
 
 -- -----------------------------------------------------------------------------
 -- Identity
@@ -161,7 +162,15 @@ CREATE INDEX idx_audit_org_time ON audit_log(org_id, created_at DESC);
 -- after resolving the bearer token. RLS uses that GUC to scope queries.
 -- =============================================================================
 
-CREATE ROLE mnueron_app NOLOGIN;
+-- Roles belong to the whole server, so this one can be there already.
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'mnueron_app') THEN
+        CREATE ROLE mnueron_app NOLOGIN;
+    END IF;
+END $$;
+-- Lets the login that runs this file switch to it. If the API logs in as
+-- someone else, run: GRANT mnueron_app TO <that login>;
+GRANT mnueron_app TO CURRENT_USER;
 
 ALTER TABLE memories      ENABLE ROW LEVEL SECURITY;
 ALTER TABLE namespaces    ENABLE ROW LEVEL SECURITY;
@@ -183,6 +192,7 @@ CREATE POLICY p_audit_isolation ON audit_log
 GRANT SELECT, INSERT, UPDATE, DELETE ON
     memories, namespaces, observations, imports, audit_log
 TO mnueron_app;
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO mnueron_app;
 
 -- Identity tables are NOT scoped by org — app code accesses them only via
 -- a privileged migration role, never via `mnueron_app`.

@@ -261,6 +261,8 @@ ${dialog.slice(0, 30_000)}
 
 Output the summary directly, no preamble.`;
 
+  const anthropic = getClient();
+  if (!anthropic) return null;
   try {
     const resp = await anthropic.messages.create({
       model: o.model,

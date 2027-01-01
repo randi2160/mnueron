@@ -65,11 +65,14 @@ async function route(p: Provider, req: IncomingMessage, res: ServerResponse) {
   const path = url.pathname;
   const method = req.method ?? 'GET';
 
-  // ─── CORS / preflight ────────────────────────────────────────────────────
-  // Bound to 127.0.0.1 by default, so * is safe for local dev. The Chrome
-  // extension talks here directly; declaring host_permissions in the
-  // manifest plus these headers covers both fetch and XHR paths.
-  setCors(res);
+  // ─── Who may ask ─────────────────────────────────────────────────────────
+  // There is no login here, and every website can send requests to this
+  // computer. So answer only this dashboard, browser extensions, and programs
+  // (which send no Origin).
+  if (!isLocalHost(req.headers.host) || !isAllowedOrigin(req.headers.origin, req.headers.host)) {
+    return sendJson(res, 403, { error: 'This address only answers the mnueron dashboard, extension and tools.' });
+  }
+  setCors(res, req.headers.origin);
   if (method === 'OPTIONS') {
     res.writeHead(204);
     return res.end();
@@ -381,9 +384,28 @@ async function route(p: Provider, req: IncomingMessage, res: ServerResponse) {
 }
 
 // ─── helpers ───────────────────────────────────────────────────────────────
-function setCors(res: ServerResponse) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+const EXTENSION = /^(?:chrome|moz|safari-web)-extension:\/\/[\w-]+$/;
+
+/** The name the caller used for us. Another name means a website made its own name point here. */
+function isLocalHost(host: string | undefined): boolean {
+  const name = (host ?? '').replace(/:\d+$/, '').toLowerCase();
+  return ['localhost', '127.0.0.1', '[::1]'].includes(name) || listEnv('MNUERON_DASHBOARD_HOSTS').includes(name);
+}
+
+function isAllowedOrigin(origin: string | undefined, host: string | undefined): boolean {
+  if (!origin) return true;
+  return origin === `http://${host}` || EXTENSION.test(origin) || listEnv('MNUERON_DASHBOARD_ORIGINS').includes(origin);
+}
+
+function listEnv(name: string): string[] {
+  return (process.env[name] ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+}
+
+function setCors(res: ServerResponse, origin: string | undefined) {
+  res.setHeader('Vary', 'Origin');
+  if (!origin) return;
+  res.setHeader('Access-Control-Allow-Origin', origin);
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
   res.setHeader('Access-Control-Max-Age', '600');
 }

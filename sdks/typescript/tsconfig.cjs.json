@@ -3,8 +3,9 @@
   "compilerOptions": {
     "module": "CommonJS",
     "moduleResolution": "Node",
-    "outDir": "./dist-cjs",
-    "declaration": false,
-    "declarationMap": false
+    "outDir": "./dist/cjs",
+    "declaration": true,
+    "declarationMap": false,
+    "sourceMap": false
   }
 }

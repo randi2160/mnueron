@@ -1,16 +1,21 @@
 {
   "name": "@mnueron/sdk",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "TypeScript SDK for the mnueron memory backend (hosted at mnueron.com)",
   "type": "module",
-  "main": "./dist/index.cjs",
+  "main": "./dist/cjs/index.js",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js",
-      "require": "./dist/index.cjs"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/index.d.ts",
+        "default": "./dist/cjs/index.js"
+      }
     }
   },
   "files": [
@@ -19,8 +24,10 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && node ./scripts/fixup-cjs.mjs",
-    "lint": "tsc -p tsconfig.json --noEmit"
+    "build": "tsc -p tsconfig.json && tsc -p tsconfig.cjs.json && node scripts/fixup-cjs.mjs",
+    "lint": "tsc -p tsconfig.json --noEmit",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepublishOnly": "npm test"
   },
   "keywords": [
     "ai",
@@ -32,7 +39,7 @@
     "mnueron"
   ],
   "author": "mnueron <khemlall.mangal@gmail.com>",
-  "license": "Apache-2.0",
+  "license": "MIT",
   "homepage": "https://www.mnueron.com",
   "repository": {
     "type": "git",
@@ -46,6 +53,8 @@
     "node": ">=18"
   },
   "devDependencies": {
+    "@types/node": "^18.19.0",
     "typescript": "^5.4.0"
-  }
+  },
+  "sideEffects": false
 }

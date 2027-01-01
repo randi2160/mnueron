@@ -1,0 +1,16 @@
+<!-- A plain program, so the tests need no packages. Run it with "dotnet run" in this folder. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>LatestMajor</RollForward>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Mnueron.csproj" />
+    <None Include="../../../contracts/fixtures/conformance.json" Link="conformance.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

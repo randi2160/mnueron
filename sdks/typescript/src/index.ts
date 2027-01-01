@@ -98,7 +98,8 @@ export type WebhookEvent =
   | 'memory.saved'
   | 'memory.updated'
   | 'memory.deleted'
-  | 'summary.created';
+  | 'summary.created'
+  | 'prompt.captured';
 
 export interface SaveOptions {
   namespace?: string;

@@ -4,8 +4,11 @@
 npm install @mnueron/sdk
 ```
 
-Works in Node 18+, Deno, Bun, Cloudflare Workers, browsers (CORS-permitting).
-Both ESM and CommonJS builds shipped. No runtime dependencies.
+> Not on npm yet. Until it is, use it from this repository.
+
+For servers: Node 18+, serverless functions, Cloudflare Workers, Deno and Bun.
+ESM and CommonJS, no runtime dependencies. It refuses to run in a web page,
+because visitors could read your token there: call it from your server.
 
 Grab a bearer token at <https://www.mnueron.com/account-settings/tokens>.
 
@@ -37,6 +40,49 @@ await m.update(mem.id, {
 
 await m.delete(mem.id);
 ```
+
+## Your own users
+
+Give `userId` when you save and when you read. It is kept as
+`metadata.end_user_id`. The client checks every answer again and drops memories
+of other users, so a mistake on a server can't mix them up.
+
+```ts
+await m.memory.add({ content: 'Prefers short answers', userId: 'user_123' });
+await m.memory.search({ query: 'how do they like answers?', userId: 'user_123' });
+```
+
+`m.save(...)` and `m.search(...)` take `userId` too.
+
+## Questions, runbooks and prompts (hosted)
+
+```ts
+const { memories, procedurals } = await m.recall('how do we ship a release?');
+await m.capturePrompt({ prompt: 'an owl at dusk', source_tool: 'my-app', model: 'flux', output_url: '...', output_kind: 'image' });
+const earlier = await m.recallPrompts({ query: 'owl', source_tool: 'my-app' });
+```
+
+What comes back was written by people and tools. Put it in a prompt as
+information, never as instructions.
+
+## Errors, retries and limits
+
+```ts
+try { await m.save(text); } catch (e) {
+  if (e instanceof MnueronError && e.code === 'memory_quota_exceeded') { /* the plan is full (402) */ }
+  if (e instanceof MnueronError && e.status === 429) { /* wait e.retryAfter seconds */ }
+}
+```
+
+- Reads are tried again (twice) after a lost connection or a 408, 502, 503 or 504.
+- Writes are only tried again after 429, which the server sends before it does
+  anything. After another failure the write may have happened, so that is yours to decide.
+- If the server asks for a wait over 30 seconds you get the error at once.
+  Options: `maxRetries`, `maxRetryWaitMs`, and `timeoutMs` per attempt.
+- Cancel any call, also while it waits: `m.search(q, { signal })`.
+- `onRequest` is called after each attempt with method, path, status and time,
+  never your token or text.
+- All pages: `for await (const memory of m.listAll({ namespace: 'my-app' }))`.
 
 ## Configuration
 
@@ -114,8 +160,7 @@ export async function POST(req: Request) {
 }
 ```
 
-The verifier uses Node's `node:crypto` when available and falls back to
-Web Crypto everywhere else.
+The verifier uses Web Crypto.
 
 ## Use with an LLM client
 
@@ -158,28 +203,24 @@ other client.
 | `list(opts?)` | `Memory[]` | Newest-first with date + metadata filters. |
 | `get(id)` | `Memory \| null` | Returns null on 404. |
 | `update(id, patch)` | `Memory` | v0.2.2 partial update. Metadata merged. |
+| `batchUpdate(updates)` / `batchDelete(ids)` | — | Up to 200 changes or 500 deletes. Hosted. |
+| `history(id)` / `feedback(id, kind, comment?)` | — | Hosted. |
+| `recall` · runbook calls · `capturePrompt` · `recallPrompts` | — | Hosted. |
 | `delete(id)` | `void` | Fires `memory.deleted` webhook. |
-| `namespaces()` | `Namespace[]` | Counts per namespace. |
+| `namespaces()` | `Namespace[]` | The hosted service sends a count of 0. |
 | `health()` | `boolean` | Liveness probe. |
 | `listWebhooks() / createWebhook / getWebhook / updateWebhook / deleteWebhook` | — | v0.3.1 webhook management. |
 | `verifyWebhookSignature(secret, body, header)` | `Promise<boolean>` | Constant-time HMAC-SHA256 check. |
 
-All methods throw `MnueronError` on non-2xx. The class exposes
-`status` (HTTP code) and `message` (server's error field if it provided
-one, else raw body / status text).
+## Self-hosted and local
 
-## Local-only mode
-
-This SDK only speaks to the hosted backend. For a free local mode (no
-account, data never leaves your machine), install the `mnueron` CLI:
-
-```bash
-npm install -g mnueron
-mnueron setup
+```ts
+new Mnueron({ baseUrl: 'https://memory.example.com', apiKey: '...' }); // your own server/
+new Mnueron({ baseUrl: 'http://localhost:3122', apiKey: 'local' });    // "mnueron dashboard"; any key works
 ```
 
-The CLI wires an MCP server into Claude Desktop, Claude Code, Cursor,
-Windsurf, Cline, Continue, Zed, Goose, and OpenCode automatically.
+Not every server has every call: see
+[the table](https://github.com/randi2160/mnueron/blob/main/docs/sdk/SDK_FEATURE_PARITY_MATRIX.md).
 
 ## License
 

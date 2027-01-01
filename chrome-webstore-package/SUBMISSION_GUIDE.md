@@ -1,5 +1,9 @@
 # Chrome Web Store submission — step by step
 
+> **Out of date.** Build the package with `npm run package:chrome` and take the
+> texts from `extension/CHROME_STORE_LISTING.md`. The zips in this folder are old
+> versions, and saving from Gemini, which the texts below promise, doesn't exist yet.
+
 The submission zip is in this folder as
 `mnueron-extension-clean-v0.2.0.zip` (~54 KB, 21 files, manifest v3).
 

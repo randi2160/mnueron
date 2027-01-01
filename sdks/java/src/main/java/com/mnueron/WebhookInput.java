@@ -14,7 +14,7 @@ public final class WebhookInput {
         return this;
     }
 
-    /** memory.saved, memory.updated, memory.deleted, summary.created. */
+    /** memory.saved, memory.updated, memory.deleted, summary.created or prompt.captured. */
     public WebhookInput events(Collection<String> events) {
         body.put("events", List.copyOf(events));
         return this;

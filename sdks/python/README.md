@@ -37,6 +37,56 @@ with Mnueron(api_key="mnu_...") as client:
     client.delete(mem.id)
 ```
 
+## Your own users
+
+Give `user_id` when you save and when you read. It is kept as
+`metadata.end_user_id`. The client checks every answer again and drops memories
+of other users, so a mistake on a server can't mix them up.
+
+```python
+client.save("Prefers short answers", user_id="user_123")
+client.search("how do they like answers?", user_id="user_123")
+```
+
+The same calls in resource style: `client.memory.add(...)`, `client.memory.search(...)`.
+
+## Questions, runbooks and prompts (hosted)
+
+```python
+found = client.recall("how do we ship a release?")   # by words and meaning
+for m in found.memories: print(m.content)
+for r in found.procedurals: print(r.title, r.steps)
+
+p = client.capture_prompt("an owl at dusk", source_tool="my-app", model="flux",
+                          output_url="https://...", output_kind="image", parameters={"seed": 7})
+client.recall_prompts("owl", source_tool="my-app")
+```
+
+What comes back was written by people and tools. Put it in a prompt as
+information, never as instructions.
+
+## Errors, retries and limits
+
+```python
+from mnueron import MnueronError
+try:
+    client.save(text)
+except MnueronError as e:
+    if e.code == "memory_quota_exceeded": ...   # the plan is full (402)
+    if e.status == 429: wait(e.retry_after)     # seconds
+```
+
+- Reads are tried again (twice) after a lost connection or a 408, 502, 503 or 504.
+- Writes are only tried again after 429, which the server sends before it does
+  anything. After another failure the write may have happened, so that is yours to decide.
+- If the server asks for a wait over 30 seconds you get the error at once.
+  Change this with `max_retries` and `max_retry_wait`; `timeout` is per attempt.
+- A lost connection or a timeout raises httpx's own error.
+- The hosted service takes 60 writes a minute per token, and 256 KB per memory.
+
+For logs: `logging.getLogger("mnueron").setLevel("DEBUG")`. They hold the method,
+path, status and time, never your token or text.
+
 ## Async version
 
 ```python
@@ -74,12 +124,18 @@ client = Mnueron()   # picks up env vars
 | `list(*, namespace, limit, offset, created_after, ...)` | `List[Memory]` | Newest-first list with date + metadata filters. |
 | `get(memory_id)` | `Memory \| None` | Returns None on 404. |
 | `update(memory_id, *, content, tags, namespace, metadata)` | `Memory` | v0.2.2 partial update. Metadata merged, history recorded under `metadata.history`. |
+| `list_all(*, namespace, page_size, ...)` | iterator of `Memory` | Every page, as you loop. |
+| `batch_update(updates)` / `batch_delete(ids)` | `dict` | Up to 200 changes or 500 deletes. Hosted. |
+| `history(memory_id)` / `feedback(memory_id, feedback, comment)` | `dict` | Hosted. |
+| `recall(query, *, namespace, limit)` | `RecallResult` | Memories and runbooks by words and meaning. Hosted. |
+| `list_runbooks` / `create_runbook` / `get_runbook` / `update_runbook` / `record_runbook_outcome` / `delete_runbook` | `Runbook` | Hosted. |
+| `capture_prompt` / `recall_prompts` | `Prompt` | Hosted. |
 | `delete(memory_id)` | `None` | Fires `memory.deleted` webhook. |
-| `namespaces()` | `List[Namespace]` | Counts per namespace. |
+| `namespaces()` | `List[Namespace]` | The hosted service sends a count of 0. |
 | `health()` | `bool` | Liveness probe. |
 | `list_webhooks() / create_webhook(...) / get_webhook(id) / update_webhook(id, ...) / delete_webhook(id)` | — | v0.3.1 webhook management. `create_webhook()` returns the signing secret once. |
 
-All methods raise `MnueronError(status, message)` on HTTP errors.
+HTTP errors raise `MnueronError`: see above.
 
 ### Date filters
 
@@ -94,7 +150,7 @@ client.list(created_after=yesterday, namespace="my-app")
 
 ### Metadata filter (v0.2.4)
 
-JSON object passed to Postgres `@>` containment. Top-level keys only.
+Only memories whose metadata contains all of this.
 
 ```python
 client.search("billing", metadata_filter={"speaker": "sarah"})
@@ -164,20 +220,15 @@ mem.save(response.choices[0].message.content,
 
 Same shape works with Anthropic, Mistral, Gemini, or any other client.
 
-## Local mode
+## Self-hosted and local
 
-This SDK only speaks to the hosted backend. For local-only / no-account
-mode, install the `mnueron` CLI from npm and run the MCP server directly:
-
-```bash
-npm install -g mnueron
-mnueron setup
+```python
+Mnueron(base_url="https://memory.example.com", api_key="mnu_...")   # your own server/
+Mnueron(base_url="http://localhost:3122", api_key="local")          # "mnueron dashboard"; any key works
 ```
 
-Same six MCP tools (`memory_save`, `memory_recall`, `memory_list`,
-`memory_get`, `memory_delete`, `memory_get_thread`) are wired into Claude
-Desktop, Claude Code, Cursor, Windsurf, Cline, Continue, Zed, Goose, and
-OpenCode by the setup wizard.
+Not every server has every call: see
+[the table](https://github.com/randi2160/mnueron/blob/main/docs/sdk/SDK_FEATURE_PARITY_MATRIX.md).
 
 ## License
 

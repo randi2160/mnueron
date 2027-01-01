@@ -33,6 +33,7 @@ sudo apt install postgresql-15-pgvector
 
 # 3. Apply the schema
 psql $DATABASE_URL < server/schema.sql
+psql $DATABASE_URL < server/migrations/0001_media_and_docs.sql
 # or, on Supabase:
 psql $DATABASE_URL < server/supabase_schema.sql
 
@@ -48,6 +49,13 @@ npx tsx index.ts
 ```
 
 The server listens on `:3111` by default. Healthcheck at `GET /health`.
+
+Every route is there as `/v1/...` and as `/api/...`; the SDKs use `/api`. What this
+server has and the hosted one doesn't, and the other way round, is in
+[the table](../docs/sdk/SDK_FEATURE_PARITY_MATRIX.md).
+
+To test it on an empty database:
+`PGURL=postgres://... server/test-live.sh` (build `sdks/typescript` first).
 
 ### Two connection strings, on purpose
 

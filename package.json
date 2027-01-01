@@ -19,7 +19,14 @@
     "benchmark": "tsx scripts/benchmark/run.ts",
     "benchmark:diagnose": "tsx scripts/benchmark/diagnose.ts",
     "benchmark:smoke": "tsx scripts/benchmark/run.ts --smoke",
-    "benchmark:stub": "tsx scripts/benchmark/run.ts --stub"
+    "benchmark:stub": "tsx scripts/benchmark/run.ts --stub",
+    "build:chrome": "node scripts/extension.mjs build chrome",
+    "build:edge": "node scripts/extension.mjs build edge",
+    "build:all": "node scripts/extension.mjs build all",
+    "package:chrome": "node scripts/extension.mjs package chrome",
+    "package:edge": "node scripts/extension.mjs package edge",
+    "test:extensions": "node --test tests/extension/save.mjs tests/extension/package.mjs && node tests/extension/browser.mjs",
+    "test:unit": "vitest run --dir tests"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.3",
@@ -31,6 +38,8 @@
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.11",
     "@types/node": "^22.10.0",
+    "fflate": "^0.8.2",
+    "puppeteer-core": "^26.3.0",
     "tsx": "^4.19.2",
     "typescript": "^5.7.0",
     "vitest": "^4.1.12"

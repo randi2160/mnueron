@@ -54,17 +54,22 @@ function chatgptApi(p, o, texts) {
   return json({ title: 'Verification', mapping, current_node: last });
 }
 
-async function browser({ settings, conversation, server, site, tab = TAB }) {
+async function browser({ settings: given, conversation, server, site, tab = TAB }) {
   let onMessage;
+  const settings = { ...given };
   const local = {};
   const page = contentScript(conversation, site, tab);
   globalThis.chrome = {
     storage: {
-      sync: { get: async () => settings, set: async () => {} },
-      local: { get: async (k) => (k === null ? { ...local } : { [k]: local[k] }), remove: async () => {}, set: async (v) => Object.assign(local, v) },
+      sync: {
+        get: async () => ({ ...settings }),
+        set: async (v) => { Object.assign(settings, v); },
+        remove: async (keys) => { for (const k of keys) delete settings[k]; },
+      },
+      local: { get: async (k) => (k === null ? { ...local } : Object.fromEntries([k].flat().map((x) => [x, local[x]]))), remove: async () => {}, set: async (v) => Object.assign(local, v) },
     },
     tabs: { query: async () => [], sendMessage: async (_id, m) => page(m) }, // worker has no "current window"
-    runtime: { onMessage: { addListener: (f) => (onMessage = f) }, onInstalled: { addListener() {} } },
+    runtime: { getURL: (p) => `chrome-extension://test/${p}`, onMessage: { addListener: (f) => (onMessage = f) }, onInstalled: { addListener() {} } },
   };
   const calls = [];
   globalThis.fetch = async (url, o = {}) => {
@@ -75,12 +80,12 @@ async function browser({ settings, conversation, server, site, tab = TAB }) {
     calls.push(c);
     const r = server(c);
     if (r instanceof Error) throw r;
-    return { ok: r.status < 300, status: r.status, statusText: '', json: async () => r.body };
+    return { ok: r.status < 300, status: r.status, statusText: '', headers: new Headers(r.headers), json: async () => r.body };
   };
   await import(`${pathToFileURL(`${EXT}/background.js`)}?v=${n++}`);
   const send = (msg, sender = {}) => new Promise((r) => onMessage(msg, sender, r));
   return {
-    calls, send,
+    calls, send, local, synced: settings,
     save: () => send({ type: 'mnueron:capture' }, { tab }),
     auto: () => send({ type: 'mnueron:auto_capture_event' }, { tab }),
     posts: () => calls.filter((c) => c.path === '/api/memories' && c.body),
@@ -187,4 +192,38 @@ test('automatic capture: off means off, and temporary chats are left alone', asy
 test('when a chat cannot be read, the message says why', async () => {
   const b = await browser({ settings: HOSTED, site: 'chatgpt', tab: GPT, conversation: () => null, server: cloud });
   assert.match((await b.save()).error, /chatgpt page \(chat 404\)/);
+});
+
+test('the token moves out of synced storage, and still works', async () => {
+  const b = await browser({ settings: HOSTED, conversation: conv(['Hi there', 'Hello!']), server: cloud });
+  assert.equal((await b.save()).ok, true);
+  assert.equal(b.local.hosted_token, 'mnu_good');
+  assert.equal('hosted_token' in b.synced, false);
+  await b.send({ type: 'mnueron:set_settings', patch: { hosted_token: 'mnu_new', auto_capture: true } });
+  assert.equal(b.local.hosted_token, 'mnu_new');
+  assert.deepEqual([b.synced.auto_capture, 'hosted_token' in b.synced], [true, false]);
+});
+
+test('a script on a web page never gets the token and cannot change settings', async () => {
+  const b = await browser({ settings: HOSTED, server: cloud });
+  const page = { tab: TAB, url: TAB.url };
+  assert.equal((await b.send({ type: 'mnueron:get_settings' }, page)).settings.hosted_token, '(hidden)');
+  for (const type of ['mnueron:set_settings', 'mnueron:backfill_start', 'mnueron:list_namespaces']) {
+    assert.equal((await b.send({ type, patch: { hosted_url: 'https://evil.example' } }, page)).ok, false, type);
+  }
+  assert.equal(b.synced.hosted_url, HOSTED.hosted_url);
+  // The options page also runs in a tab, but at the extension's own address.
+  const options = { tab: { id: 2 }, url: 'chrome-extension://test/options.html' };
+  assert.equal((await b.send({ type: 'mnueron:get_settings' }, options)).settings.hosted_token, 'mnu_good');
+});
+
+test('over the limit: waits as long as the server says, then saves', async () => {
+  let first = true;
+  const server = (c) => {
+    if (c.path === '/api/memories' && c.body && first) { first = false; return { status: 429, headers: { 'retry-after': '1' }, body: {} }; }
+    return cloud(c);
+  };
+  const b = await browser({ settings: HOSTED, conversation: conv(['Hi there', 'Hello!']), server });
+  assert.equal((await b.save()).ok, true);
+  assert.equal(b.posts().length, 2);
 });

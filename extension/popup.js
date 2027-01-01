@@ -116,7 +116,7 @@ async function setSiteLine() {
   if (site === 'Gemini') {
     captureSection.style.display = 'block';
     unsupportedSection.style.display = 'none';
-    line.innerHTML = `On <span class="name">Gemini</span> — scraper not yet implemented`;
+    line.textContent = "Saving from Gemini isn't possible yet. Search below still works.";
     btn.disabled = true;
   } else if (site) {
     captureSection.style.display = 'block';
